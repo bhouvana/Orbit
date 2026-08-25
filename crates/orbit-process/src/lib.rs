@@ -13,9 +13,15 @@
 //! System)'s job. This crate answers "what's running right now," not "what
 //! just started."
 
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use windows::core::{Result as WinResult, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, NO_ERROR};
+use windows::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, MIB_UDPROW_OWNER_PID,
+    MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
+};
+use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -178,6 +184,230 @@ fn query_working_set(handle: HANDLE) -> Option<u64> {
     ok.as_bool().then_some(counters.WorkingSetSize as u64)
 }
 
+// --- Network connections (GEN 7) ---
+//
+// Point-in-time PID-to-socket reconciliation (`docs/windows-mechanisms.md`
+// §3): `GetExtendedTcpTable`/`GetExtendedUdpTable` (IP Helper API) — the
+// same class of mechanism as this crate's own Toolhelp snapshot above, a
+// plain user-mode query, not an ETW/kernel-session mechanism. Lives here
+// rather than in `orbit-etw` for exactly the reason `snapshot()` lives
+// here and not there: this is "what's connected right now," queried
+// fresh, not a live event stream (that half — connect/disconnect as they
+// happen — is `orbit_etw::run_network_trace`). No elevation required,
+// unlike every `orbit-etw` trace.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionProtocol {
+    Tcp,
+    Udp,
+}
+
+impl ConnectionProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ConnectionProtocol::Tcp => "tcp",
+            ConnectionProtocol::Udp => "udp",
+        }
+    }
+}
+
+/// `MIB_TCP_STATE` (https://learn.microsoft.com/en-us/windows/win32/api/tcpmib/ne-tcpmib-mib_tcp_state).
+/// Meaningless for UDP, which is connectionless — `Connection::state` is
+/// `None` there, not a `TcpState` variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TcpState {
+    Closed,
+    Listen,
+    SynSent,
+    SynRcvd,
+    Established,
+    FinWait1,
+    FinWait2,
+    CloseWait,
+    Closing,
+    LastAck,
+    TimeWait,
+    DeleteTcb,
+    /// Any raw value the enumeration above doesn't name (e.g. `Reserved`,
+    /// 100) — kept rather than dropped, same "surface it, don't silently
+    /// swallow it" pattern as `orbit_etw::FileEventKind::Other`.
+    Unknown(u32),
+}
+
+impl TcpState {
+    fn from_raw(state: u32) -> TcpState {
+        match state {
+            1 => TcpState::Closed,
+            2 => TcpState::Listen,
+            3 => TcpState::SynSent,
+            4 => TcpState::SynRcvd,
+            5 => TcpState::Established,
+            6 => TcpState::FinWait1,
+            7 => TcpState::FinWait2,
+            8 => TcpState::CloseWait,
+            9 => TcpState::Closing,
+            10 => TcpState::LastAck,
+            11 => TcpState::TimeWait,
+            12 => TcpState::DeleteTcb,
+            other => TcpState::Unknown(other),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TcpState::Closed => "closed",
+            TcpState::Listen => "listen",
+            TcpState::SynSent => "syn_sent",
+            TcpState::SynRcvd => "syn_rcvd",
+            TcpState::Established => "established",
+            TcpState::FinWait1 => "fin_wait1",
+            TcpState::FinWait2 => "fin_wait2",
+            TcpState::CloseWait => "close_wait",
+            TcpState::Closing => "closing",
+            TcpState::LastAck => "last_ack",
+            TcpState::TimeWait => "time_wait",
+            TcpState::DeleteTcb => "delete_tcb",
+            TcpState::Unknown(_) => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Connection {
+    pub protocol: ConnectionProtocol,
+    pub pid: u32,
+    pub local_addr: Ipv4Addr,
+    pub local_port: u16,
+    /// `None` for UDP (connectionless — the table has no peer column) and
+    /// for a TCP row still in `Listen` (the table reports `0.0.0.0:0`,
+    /// which isn't a real peer).
+    pub remote_addr: Option<Ipv4Addr>,
+    pub remote_port: Option<u16>,
+    /// `None` for UDP, which has no connection-state concept.
+    pub state: Option<TcpState>,
+}
+
+/// TCP connections, from `GetExtendedTcpTable(..., TCP_TABLE_OWNER_PID_ALL, ...)`.
+pub fn tcp_connections() -> WinResult<Vec<Connection>> {
+    let buf = fetch_table(|ptr, size| unsafe { GetExtendedTcpTable(Some(ptr), size, false, AF_INET.0 as u32, TCP_TABLE_OWNER_PID_ALL, 0) })?;
+    if buf.is_empty() {
+        return Ok(Vec::new());
+    }
+    // SAFETY: `buf` was sized and filled by a successful `GetExtendedTcpTable`
+    // call against a `MIB_TCPTABLE_OWNER_PID`-shaped buffer (`fetch_table`'s
+    // contract); `dwNumEntries` is that same call's own account of how many
+    // `table` rows follow the header in this exact buffer.
+    let rows = unsafe {
+        let table = buf.as_ptr() as *const MIB_TCPTABLE_OWNER_PID;
+        std::slice::from_raw_parts((*table).table.as_ptr(), (*table).dwNumEntries as usize)
+    };
+    Ok(rows.iter().map(to_tcp_connection).collect())
+}
+
+/// UDP endpoints, from `GetExtendedUdpTable(..., UDP_TABLE_OWNER_PID, ...)`.
+/// UDP is connectionless, so this is "sockets bound right now," not
+/// "connections" in the TCP sense — no peer, no state.
+pub fn udp_connections() -> WinResult<Vec<Connection>> {
+    let buf = fetch_table(|ptr, size| unsafe { GetExtendedUdpTable(Some(ptr), size, false, AF_INET.0 as u32, UDP_TABLE_OWNER_PID, 0) })?;
+    if buf.is_empty() {
+        return Ok(Vec::new());
+    }
+    // SAFETY: same reasoning as `tcp_connections`.
+    let rows = unsafe {
+        let table = buf.as_ptr() as *const MIB_UDPTABLE_OWNER_PID;
+        std::slice::from_raw_parts((*table).table.as_ptr(), (*table).dwNumEntries as usize)
+    };
+    Ok(rows.iter().map(to_udp_connection).collect())
+}
+
+/// TCP + UDP combined. Each half is queried independently and this only
+/// errors if the *mechanism* itself fails (mirrors `snapshot()`'s
+/// contract above) — there's no per-row best-effort case here the way
+/// Toolhelp enrichment has: the table call is atomic, either the OS hands
+/// back the whole table or an error, never partial rows.
+pub fn snapshot_connections() -> WinResult<Vec<Connection>> {
+    let mut connections = tcp_connections()?;
+    connections.extend(udp_connections()?);
+    Ok(connections)
+}
+
+fn to_tcp_connection(row: &MIB_TCPROW_OWNER_PID) -> Connection {
+    let state = TcpState::from_raw(row.dwState);
+    // A `Listen` row's remote endpoint is `0.0.0.0:0` — not a real peer,
+    // so it's reported as `None` rather than a misleadingly specific one.
+    let has_peer = state != TcpState::Listen;
+    Connection {
+        protocol: ConnectionProtocol::Tcp,
+        pid: row.dwOwningPid,
+        local_addr: network_order_addr(row.dwLocalAddr),
+        local_port: network_order_port(row.dwLocalPort),
+        remote_addr: has_peer.then(|| network_order_addr(row.dwRemoteAddr)),
+        remote_port: has_peer.then(|| network_order_port(row.dwRemotePort)),
+        state: Some(state),
+    }
+}
+
+fn to_udp_connection(row: &MIB_UDPROW_OWNER_PID) -> Connection {
+    Connection {
+        protocol: ConnectionProtocol::Udp,
+        pid: row.dwOwningPid,
+        local_addr: network_order_addr(row.dwLocalAddr),
+        local_port: network_order_port(row.dwLocalPort),
+        remote_addr: None,
+        remote_port: None,
+        state: None,
+    }
+}
+
+/// `dwLocalAddr`/`dwRemoteAddr` hold the same raw 4-byte pattern as a C
+/// `struct in_addr` (wire/network order), read here as a `u32` (a plain
+/// value read of the struct field, not a byte-buffer cast). `to_ne_bytes`
+/// (not `to_be_bytes`) recovers the original 4 octets in their original
+/// order regardless of host endianness, because it's the exact inverse of
+/// however those bytes became this `u32` value in the first place —
+/// documented Microsoft behavior for this API
+/// (https://learn.microsoft.com/en-us/windows/win32/api/tcpmib/ns-tcpmib-mib_tcprow_owner_pid),
+/// and — unlike the ETW field parsing in `orbit-etw` — checked against a
+/// real address in this generation's own test (`tcp_connections_finds_a_
+/// real_listener_this_test_opens`), not left as an unverified assumption.
+fn network_order_addr(raw: u32) -> Ipv4Addr {
+    Ipv4Addr::from(raw.to_ne_bytes())
+}
+
+/// `dwLocalPort`/`dwRemotePort` carry the port in the low 16 bits, in
+/// network byte order (documented on the same page as `network_order_addr`
+/// above) — `swap_bytes` on the truncated `u16` is the same operation as
+/// the C idiom `ntohs((u_short)row.dwLocalPort)` on this always-little-
+/// endian target. Verified the same way as the address, not left unverified
+/// like the ETW port fields.
+fn network_order_port(raw: u32) -> u16 {
+    (raw as u16).swap_bytes()
+}
+
+/// Shared two-call shape of `GetExtendedTcpTable`/`GetExtendedUdpTable`:
+/// call once with a null buffer to learn the required size, then again
+/// with a buffer of that size. Returns the buffer as `u32` words (not raw
+/// bytes) so it's 4-byte aligned — every field of `MIB_TCPTABLE_OWNER_PID`/
+/// `MIB_UDPTABLE_OWNER_PID` and their row types is a `u32`, so a `Vec<u8>`
+/// buffer wouldn't be safely castable to a pointer to those structs.
+fn fetch_table(mut call: impl FnMut(*mut core::ffi::c_void, *mut u32) -> u32) -> WinResult<Vec<u32>> {
+    let mut size: u32 = 0;
+    let probe = call(std::ptr::null_mut(), &mut size);
+    if probe == NO_ERROR.0 {
+        return Ok(Vec::new()); // genuinely empty table
+    }
+    if probe != ERROR_INSUFFICIENT_BUFFER.0 {
+        return Err(windows::core::Error::from(windows::core::HRESULT::from_win32(probe)));
+    }
+
+    let mut buf = vec![0u32; (size as usize).div_ceil(4)];
+    let rc = call(buf.as_mut_ptr().cast(), &mut size);
+    if rc != NO_ERROR.0 {
+        return Err(windows::core::Error::from(windows::core::HRESULT::from_win32(rc)));
+    }
+    Ok(buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,5 +484,53 @@ mod tests {
     fn decode_wchar_stops_at_the_null_terminator() {
         let raw = [b'a' as u16, b'b' as u16, 0, b'c' as u16];
         assert_eq!(decode_wchar(&raw), "ab");
+    }
+
+    #[test]
+    fn tcp_connections_finds_a_real_listener_this_test_opens() {
+        // No elevation needed for this half of GEN 7 (unlike the ETW
+        // trace) — a real assertion against a real socket this test
+        // controls, not a mock. Also the real check for
+        // `network_order_addr`/`network_order_port`: if the byte-order
+        // reasoning in those functions were wrong, `local_port` wouldn't
+        // match and/or `local_addr` wouldn't be loopback.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a real ephemeral listener");
+        let port = listener.local_addr().unwrap().port();
+
+        let connections = tcp_connections().expect("tcp_connections must succeed unelevated");
+
+        let mine = connections
+            .iter()
+            .find(|c| c.pid == std::process::id() && c.local_port == port)
+            .unwrap_or_else(|| panic!("this process's own listener on port {port} must appear in tcp_connections()"));
+        assert_eq!(mine.local_addr, std::net::Ipv4Addr::LOCALHOST);
+        assert_eq!(mine.state, Some(TcpState::Listen));
+        assert_eq!(mine.remote_addr, None, "a LISTEN row must not report a fake peer");
+    }
+
+    #[test]
+    fn udp_connections_finds_a_real_socket_this_test_opens() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind a real ephemeral UDP socket");
+        let port = socket.local_addr().unwrap().port();
+
+        let connections = udp_connections().expect("udp_connections must succeed unelevated");
+
+        let mine = connections.iter().find(|c| c.pid == std::process::id() && c.local_port == port);
+        let mine = mine.unwrap_or_else(|| panic!("this process's own UDP socket on port {port} must appear in udp_connections()"));
+        assert_eq!(mine.protocol, ConnectionProtocol::Udp);
+        assert_eq!(mine.state, None);
+    }
+
+    #[test]
+    fn snapshot_connections_combines_tcp_and_udp() {
+        let tcp_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp_port = tcp_listener.local_addr().unwrap().port();
+        let udp_socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let udp_port = udp_socket.local_addr().unwrap().port();
+
+        let connections = snapshot_connections().unwrap();
+
+        assert!(connections.iter().any(|c| c.protocol == ConnectionProtocol::Tcp && c.local_port == tcp_port));
+        assert!(connections.iter().any(|c| c.protocol == ConnectionProtocol::Udp && c.local_port == udp_port));
     }
 }
