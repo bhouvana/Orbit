@@ -17,8 +17,12 @@ fn main() {
             Some(path) => send(RequestBody::WorkspaceId { path }),
             None => Err("usage: orbit workspace <path>".to_string()),
         },
-        Some(other) => Err(format!("unknown command '{other}'. Try: ping | status | workspace <path>")),
-        None => Err("usage: orbit <ping|status|workspace <path>>".to_string()),
+        Some("discover") => match args.next() {
+            Some(path) => send(RequestBody::WorkspaceDiscover { path }),
+            None => Err("usage: orbit discover <path>".to_string()),
+        },
+        Some(other) => Err(format!("unknown command '{other}'. Try: ping | status | workspace <path> | discover <path>")),
+        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>>".to_string()),
     };
 
     if let Err(message) = result {
@@ -51,6 +55,18 @@ fn print(body: ResponseBody) {
         ResponseBody::WorkspaceId { id, root } => println!("workspace id: {id}\n         root: {root}"),
         ResponseBody::Status { pid, uptime_secs, version } => {
             println!("orbit-core pid={pid} version={version} uptime={uptime_secs}s")
+        }
+        ResponseBody::WorkspaceGraph { root, components } => {
+            println!("workspace root: {root}");
+            if components.is_empty() {
+                println!("  (no recognized components)");
+            }
+            for c in components {
+                match c.detail {
+                    Some(d) => println!("  {:<8} {} ({d})", c.kind, c.evidence),
+                    None => println!("  {:<8} {}", c.kind, c.evidence),
+                }
+            }
         }
         ResponseBody::Error { message } => {
             eprintln!("orbit-core error: {message}");
