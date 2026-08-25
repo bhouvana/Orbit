@@ -137,19 +137,30 @@ fn to_process_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Opt
 // --- Filesystem activity (GEN 6) ---
 //
 // Classic "FileIo" kernel MOF provider — GUID
-// `90cbdc39-4a3e-11d1-84f4-0000f80464e3`, enabled via
-// `EVENT_TRACE_FLAG_DISK_FILE_IO` (the base flag the
-// [FileIo class docs](https://learn.microsoft.com/en-us/windows/win32/etw/fileio)
-// say is required before any FileIo event flows at all). Scoped to the
-// `FileIo_Name` event group only (opcodes 0/32/35/36 — Name/Create/
-// Delete/Rundown, [documented here](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-name)):
-// the schema for that group is just `FileObject` + `FileName`, which is
-// enough to answer "what file was created/deleted by what process" — GEN
-// 6's "attribute filesystem activity to processes/workspaces" milestone —
-// without the `EVENT_TRACE_FLAG_FILE_IO` Read/Write volume, whose events
-// (`FileIo_ReadWrite`) only carry a `FileObject` key, not a filename; using
-// them would need a `FileObject → FileName` join table this generation
-// doesn't build (see ADR-007 Limitations).
+// `90cbdc39-4a3e-11d1-84f4-0000f80464e3`, documented at
+// [FileIo class](https://learn.microsoft.com/en-us/windows/win32/etw/fileio)/
+// [FileIo_Name class](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-name).
+// The intended scope is the `FileIo_Name` event group (opcodes 32/35 —
+// Create/Delete): its schema is just `FileObject` + `FileName`, enough to
+// answer "what file was created/deleted by what process" — GEN 6's
+// "attribute filesystem activity to processes/workspaces" milestone —
+// without the Read/Write volume (`FileIo_ReadWrite`), whose events only
+// carry a `FileObject` key, not a filename (would need a
+// `FileObject → FileName` join table this generation doesn't build; see
+// ADR-007 Limitations).
+//
+// ponytail (temporary, first-measurement-pass instrumentation):
+// `FileEventKind::Other(opcode)` surfaces *any* `FileIo`-class opcode this
+// module doesn't yet interpret, instead of silently discarding it. Two real
+// elevated measurements shaped this: `DISK_FILE_IO_PROVIDER` alone first
+// showed zero live events across a real `cargo build`; adding
+// `FILE_IO_PROVIDER` (`EVENT_TRACE_FLAG_FILE_IO`) to check whether that flag
+// was the missing piece instead revealed `FileIo_OpEnd` (opcode 76) firing
+// for every file I/O completion *system-wide*, 29,282 events for one
+// `Out-File`/`Remove-Item` pair, 28,258 dropped before they could be read —
+// pulled back out for exactly that reason (see `run_file_trace` and
+// ADR-007). `Other` stays so the next measurement round shows what's
+// actually arriving under `DISK_FILE_IO_PROVIDER` alone, cleanly this time.
 //
 // `FileIo_Name` has no `ProcessId` field at all — unlike the Process class,
 // which explicitly documents its header PID as unreliable for Start events,
@@ -164,10 +175,11 @@ pub enum FileEventKind {
     Created,
     /// Opcode 35 — a file was deleted.
     Deleted,
-    /// Opcode 0/36 — a file already open when the trace started/stopped
-    /// (session rundown enumeration, not a live event) — the `FileIo`
-    /// equivalent of the process trace's `AlreadyRunning`.
-    Rundown,
+    /// Any other `FileIo`-class opcode, carrying the raw value — see the
+    /// ponytail note above this enum. Includes opcode 36 (`FileRundown`,
+    /// which the docs say fires at the *end* of a trace session, not the
+    /// start — an earlier version of this comment wrongly said otherwise).
+    Other(u8),
 }
 
 #[derive(Debug, Clone)]
@@ -176,6 +188,9 @@ pub struct FileTraceEvent {
     pub pid: u32,
     /// Full path, not including the drive letter (that's what the schema
     /// gives — see `FileIo_Name.FileName` in the source comment above).
+    /// `None` for opcodes whose schema doesn't have a `FileName` field
+    /// (e.g. `FileIo_ReadWrite`, reachable via `FileEventKind::Other` while
+    /// `FILE_IO_PROVIDER` is enabled for this diagnostic pass).
     pub file_name: Option<String>,
     pub timestamp: SystemTime,
 }
@@ -190,11 +205,11 @@ impl FileTrace {
     }
 }
 
-/// Start consuming file create/delete activity; same non-blocking,
-/// fails-fast-if-not-elevated contract as `run_process_trace`. A separate
-/// `KernelTrace` session from the process trace (Windows supports multiple
-/// concurrently active system-flag sessions with distinct names since
-/// Windows 8), so each can fail or be stopped independently.
+/// Start consuming file activity; same non-blocking, fails-fast-if-not-
+/// elevated contract as `run_process_trace`. A separate `KernelTrace`
+/// session from the process trace (Windows supports multiple concurrently
+/// active system-flag sessions with distinct names since Windows 8), so
+/// each can fail or be stopped independently.
 pub fn run_file_trace(mut on_event: impl FnMut(FileTraceEvent) + Send + Sync + 'static) -> Result<FileTrace, String> {
     let callback = move |record: &EventRecord, schema_locator: &SchemaLocator| {
         if let Some(event) = to_file_event(record, schema_locator) {
@@ -202,6 +217,13 @@ pub fn run_file_trace(mut on_event: impl FnMut(FileTraceEvent) + Send + Sync + '
         }
     };
 
+    // DISK_FILE_IO_PROVIDER only. FILE_IO_PROVIDER (EVENT_TRACE_FLAG_FILE_IO)
+    // was tried in an earlier round of this generation's measurement and
+    // pulled back out: it fires `FileIo_OpEnd` (opcode 76) for *every* file
+    // I/O completion system-wide, not just this process's — a real elevated
+    // run measured 29,282 events for one `Out-File`/`Remove-Item` pair,
+    // 28,258 of them dropped before they could be read, all noise. See
+    // ADR-007 for the full story.
     let provider = Provider::kernel(&kernel_providers::DISK_FILE_IO_PROVIDER).add_callback(callback).build();
 
     let trace = KernelTrace::new()
@@ -217,10 +239,7 @@ fn to_file_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Option
     let kind = match record.opcode() {
         32 => FileEventKind::Created,
         35 => FileEventKind::Deleted,
-        0 | 36 => FileEventKind::Rundown,
-        // Anything else isn't part of the FileIo_Name group this provider
-        // flag actually delivers; skipped, not an error.
-        _ => return None,
+        other => FileEventKind::Other(other),
     };
     let schema = schema_locator.event_schema(record).ok()?;
     let parser = Parser::create(record, &schema);

@@ -75,12 +75,18 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
 
     let file_bus = Arc::clone(&bus);
     let (_file_trace, etw_file_active) = match orbit_etw::run_file_trace(move |ev| {
-        let operation = match ev.kind {
-            orbit_etw::FileEventKind::Created => "etw.file_created",
-            orbit_etw::FileEventKind::Deleted => "etw.file_deleted",
-            orbit_etw::FileEventKind::Rundown => "etw.file_seen",
+        // ponytail: `Other(opcode)` is GEN 6's first-measurement-pass
+        // diagnostic (ADR-007) — surfaces whatever the trace actually
+        // delivers, since the documented Created/Deleted opcodes alone
+        // produced zero live events in the first elevated run.
+        let (operation, detail) = match ev.kind {
+            orbit_etw::FileEventKind::Created => ("etw.file_created", format!("pid={} {}", ev.pid, ev.file_name.as_deref().unwrap_or("?"))),
+            orbit_etw::FileEventKind::Deleted => ("etw.file_deleted", format!("pid={} {}", ev.pid, ev.file_name.as_deref().unwrap_or("?"))),
+            orbit_etw::FileEventKind::Other(opcode) => {
+                ("etw.file_other", format!("pid={} opcode={opcode} {}", ev.pid, ev.file_name.as_deref().unwrap_or("?")))
+            }
         };
-        file_bus.emit(operation, None, Some(format!("pid={} {}", ev.pid, ev.file_name.as_deref().unwrap_or("?"))));
+        file_bus.emit(operation, None, Some(detail));
     }) {
         Ok(trace) => {
             bus.emit("etw.file_started_tracing", None, None);
