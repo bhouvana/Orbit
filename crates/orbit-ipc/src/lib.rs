@@ -63,6 +63,14 @@ pub enum RequestBody {
     /// `ProcessList`'s filter, reusing the same `for_workspace` pid set);
     /// `None` returns every connection visible to this user session.
     NetConnections { workspace: Option<String> },
+    /// Toolchain/package-manager detection and declared-vs-actual version
+    /// status for every component `WorkspaceDiscover` would find at `path`
+    /// (GEN 9).
+    Environment { path: String },
+    /// This workspace's own processes that are currently listening on a
+    /// port — a join of `ProcessList`/`NetConnections`, not a new
+    /// mechanism (GEN 9). Same `workspace` semantics as `ProcessList`.
+    Services { workspace: Option<String> },
 }
 
 /// Wire form of `orbit_workspace::Component`. `orbit-ipc` intentionally does
@@ -120,6 +128,31 @@ pub struct ConnectionInfo {
     pub remote_addr: Option<String>,
     pub remote_port: Option<u16>,
     pub state: Option<String>,
+}
+
+/// Wire form of `orbit_workspace::ToolchainStatus`. `kind` is the
+/// `ComponentKind::as_str()` value, same "one string field" reasoning as
+/// `ComponentInfo::kind`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ToolchainStatusInfo {
+    pub kind: String,
+    pub declared: Option<String>,
+    pub actual: Option<String>,
+    pub matches: Option<bool>,
+    pub package_manager: Option<String>,
+}
+
+/// One listening service: a workspace process, joined against its own
+/// listening connection (GEN 9) — not a wire form of any single
+/// `orbit-process` type, since it's assembled from two (`Process` +
+/// `Connection`) by the `Services` handler itself.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ServiceInfo {
+    pub pid: u32,
+    pub process_name: String,
+    pub protocol: String,
+    pub local_addr: String,
+    pub local_port: u16,
 }
 
 /// Wire form of `orbit_events::BusStats`.
@@ -184,6 +217,8 @@ pub enum ResponseBody {
     ProcessList { processes: Vec<ProcessInfo> },
     Events { events: Vec<EventInfo>, stats: BusStatsInfo },
     NetConnections { connections: Vec<ConnectionInfo> },
+    Environment { root: String, statuses: Vec<ToolchainStatusInfo> },
+    Services { services: Vec<ServiceInfo> },
     /// The request was well-formed but couldn't be satisfied, or was
     /// malformed/unsupported-version. Never a crash, always this instead.
     Error { message: String },
