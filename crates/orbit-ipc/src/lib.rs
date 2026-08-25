@@ -117,7 +117,18 @@ impl Response {
 pub enum ResponseBody {
     Pong { pid: u32, version: String },
     WorkspaceId { id: String, root: String },
-    Status { pid: u32, uptime_secs: u64, version: String },
+    Status {
+        pid: u32,
+        uptime_secs: u64,
+        version: String,
+        /// Whether the GEN 5 kernel process trace is actually running —
+        /// `false` when Core wasn't started elevated (`SeSystemProfilePrivilege`
+        /// required). `#[serde(default)]` so a client built against this
+        /// field never fails to parse a response from a server built before
+        /// it existed.
+        #[serde(default)]
+        etw_active: bool,
+    },
     WorkspaceGraph { root: String, components: Vec<ComponentInfo> },
     ProcessList { processes: Vec<ProcessInfo> },
     Events { events: Vec<EventInfo>, stats: BusStatsInfo },
