@@ -34,6 +34,7 @@ struct ServerState {
     bus: Arc<EventBus>,
     etw_process_active: bool,
     etw_file_active: bool,
+    etw_network_active: bool,
 }
 
 /// Run the IPC server on `pipe_name`. Blocks forever, accepting connections
@@ -98,7 +99,46 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
         }
     };
 
-    let state = ServerState { pid: std::process::id(), started: Instant::now(), bus, etw_process_active, etw_file_active };
+    let network_bus = Arc::clone(&bus);
+    let (_network_trace, etw_network_active) = match orbit_etw::run_network_trace(move |ev| {
+        let (operation, detail) = match ev.kind {
+            orbit_etw::NetworkEventKind::TcpConnectAttempted => (
+                "etw.net_tcp_connect",
+                format!(
+                    "pid={} {}:{} -> {}:{}",
+                    ev.pid,
+                    ev.local_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.local_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.remote_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.remote_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string())
+                ),
+            ),
+            orbit_etw::NetworkEventKind::TcpDisconnectIssued => (
+                "etw.net_tcp_disconnect",
+                format!(
+                    "pid={} {}:{} -> {}:{}",
+                    ev.pid,
+                    ev.local_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.local_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.remote_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.remote_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string())
+                ),
+            ),
+            orbit_etw::NetworkEventKind::Other(opcode) => ("etw.net_other", format!("pid={} opcode={opcode}", ev.pid)),
+        };
+        network_bus.emit(operation, None, Some(detail));
+    }) {
+        Ok(trace) => {
+            bus.emit("etw.net_started_tracing", None, None);
+            (Some(trace), true)
+        }
+        Err(e) => {
+            bus.emit("etw.net_unavailable", None, Some(e));
+            (None, false)
+        }
+    };
+
+    let state = ServerState { pid: std::process::id(), started: Instant::now(), bus, etw_process_active, etw_file_active, etw_network_active };
 
     for conn in listener.incoming() {
         // A single bad connection attempt (e.g. the peer vanished mid-accept)
@@ -150,6 +190,7 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                 version: VERSION.to_string(),
                 etw_process_active: state.etw_process_active,
                 etw_file_active: state.etw_file_active,
+                etw_network_active: state.etw_network_active,
                 cpu_time_ms: orbit_process::self_cpu_time_ms(),
             })
         }
@@ -194,6 +235,40 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                 })
             }
             Err(e) => Response::error(format!("cannot snapshot processes: {e}")),
+        },
+        RequestBody::NetConnections { workspace } => match orbit_process::snapshot_connections() {
+            Ok(connections) => {
+                // Same client-side filter `ProcessList` already applies:
+                // no workspace-scoping in the mechanism itself (ADR-008's
+                // open item, same as ADR-007's for the file trace), so
+                // cross-reference against a fresh process snapshot's own
+                // `for_workspace` pid set. A `None` workspace or a snapshot
+                // failure (best-effort, not fatal to this request) just
+                // means "don't filter."
+                let pids: Option<std::collections::HashSet<u32>> = workspace.as_deref().map(|path| {
+                    orbit_process::snapshot()
+                        .map(|graph| graph.for_workspace(Path::new(path)).iter().map(|p| p.pid).collect())
+                        .unwrap_or_default()
+                });
+                let filtered: Vec<&orbit_process::Connection> =
+                    connections.iter().filter(|c| pids.as_ref().is_none_or(|pids| pids.contains(&c.pid))).collect();
+                bus.emit("net.connections", workspace, Some(format!("{} connection(s)", filtered.len())));
+                Response::new(ResponseBody::NetConnections {
+                    connections: filtered
+                        .into_iter()
+                        .map(|c| orbit_ipc::ConnectionInfo {
+                            protocol: c.protocol.as_str().to_string(),
+                            pid: c.pid,
+                            local_addr: c.local_addr.to_string(),
+                            local_port: c.local_port,
+                            remote_addr: c.remote_addr.map(|a| a.to_string()),
+                            remote_port: c.remote_port,
+                            state: c.state.map(|s| s.as_str().to_string()),
+                        })
+                        .collect(),
+                })
+            }
+            Err(e) => Response::error(format!("cannot snapshot connections: {e}")),
         },
         RequestBody::Events { limit } => {
             let events = bus.recent(limit).into_iter().map(to_event_info).collect();

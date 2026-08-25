@@ -22,14 +22,15 @@ fn main() {
             None => Err("usage: orbit discover <path>".to_string()),
         },
         Some("ps") => send(RequestBody::ProcessList { workspace: args.next() }),
+        Some("net") => send(RequestBody::NetConnections { workspace: args.next() }),
         Some("events") => {
             let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(20);
             send(RequestBody::Events { limit })
         }
         Some(other) => Err(format!(
-            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | events [limit]"
+            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | events [limit]"
         )),
-        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|events [limit]>".to_string()),
+        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|events [limit]>".to_string()),
     };
 
     if let Err(message) = result {
@@ -60,13 +61,14 @@ fn print(body: ResponseBody) {
     match body {
         ResponseBody::Pong { pid, version } => println!("pong from orbit-core (pid {pid}, v{version})"),
         ResponseBody::WorkspaceId { id, root } => println!("workspace id: {id}\n         root: {root}"),
-        ResponseBody::Status { pid, uptime_secs, version, etw_process_active, etw_file_active, cpu_time_ms } => {
+        ResponseBody::Status { pid, uptime_secs, version, etw_process_active, etw_file_active, etw_network_active, cpu_time_ms } => {
             let fmt = |active: bool| if active { "active" } else { "unavailable (not running elevated)" };
             let cpu = cpu_time_ms.map(|ms| format!("{ms}ms")).unwrap_or_else(|| "?".to_string());
             println!(
-                "orbit-core pid={pid} version={version} uptime={uptime_secs}s cpu_time={cpu} etw.process={} etw.file={}",
+                "orbit-core pid={pid} version={version} uptime={uptime_secs}s cpu_time={cpu} etw.process={} etw.file={} etw.net={}",
                 fmt(etw_process_active),
-                fmt(etw_file_active)
+                fmt(etw_file_active),
+                fmt(etw_network_active)
             );
         }
         ResponseBody::WorkspaceGraph { root, components } => {
@@ -94,6 +96,17 @@ fn print(body: ResponseBody) {
                     rss,
                     p.image_path.as_deref().unwrap_or("?")
                 );
+            }
+        }
+        ResponseBody::NetConnections { connections } => {
+            println!("{:<5} {:<8} {:<21} {:<21} {:<12}  ", "PROTO", "PID", "LOCAL", "REMOTE", "STATE");
+            for c in connections {
+                let local = format!("{}:{}", c.local_addr, c.local_port);
+                let remote = match (c.remote_addr, c.remote_port) {
+                    (Some(a), Some(p)) => format!("{a}:{p}"),
+                    _ => "-".to_string(),
+                };
+                println!("{:<5} {:<8} {:<21} {:<21} {:<12}", c.protocol, c.pid, local, remote, c.state.as_deref().unwrap_or("-"));
             }
         }
         ResponseBody::Events { events, stats } => {

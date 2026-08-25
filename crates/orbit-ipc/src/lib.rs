@@ -49,6 +49,12 @@ pub enum RequestBody {
     /// Read up to `limit` most recently emitted events, plus bus stats
     /// (GEN 4).
     Events { limit: usize },
+    /// Point-in-time TCP/UDP connections, owning PID included (GEN 7).
+    /// `workspace: Some(path)` filters to connections owned by a process
+    /// whose executable lives under `path` (same semantics as
+    /// `ProcessList`'s filter, reusing the same `for_workspace` pid set);
+    /// `None` returns every connection visible to this user session.
+    NetConnections { workspace: Option<String> },
 }
 
 /// Wire form of `orbit_workspace::Component`. `orbit-ipc` intentionally does
@@ -86,6 +92,22 @@ pub struct EventInfo {
     pub operation: String,
     pub workspace: Option<String>,
     pub detail: Option<String>,
+}
+
+/// Wire form of `orbit_process::Connection`. Same boundary reasoning as
+/// `ProcessInfo`: `orbit-ipc` doesn't depend on `orbit-process`. `protocol`
+/// and `state` are the `.as_str()` values (e.g. `"tcp"`, `"established"`),
+/// same "one string field beats mirroring an enum" reasoning as
+/// `ComponentInfo::kind`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ConnectionInfo {
+    pub protocol: String,
+    pub pid: u32,
+    pub local_addr: String,
+    pub local_port: u16,
+    pub remote_addr: Option<String>,
+    pub remote_port: Option<u16>,
+    pub state: Option<String>,
 }
 
 /// Wire form of `orbit_events::BusStats`.
@@ -134,6 +156,11 @@ pub enum ResponseBody {
         /// session and can fail independently (ADR-007).
         #[serde(default)]
         etw_file_active: bool,
+        /// Same as `etw_process_active`, for the GEN 7 network-connection
+        /// trace — its own independent `UserTrace` session (ADR-008), can
+        /// fail on its own.
+        #[serde(default)]
+        etw_network_active: bool,
         /// This process's own accumulated CPU time in milliseconds — see
         /// `orbit_process::self_cpu_time_ms`. `None` only if the underlying
         /// Win32 call fails. `#[serde(default)]` for the same forward-
@@ -144,6 +171,7 @@ pub enum ResponseBody {
     WorkspaceGraph { root: String, components: Vec<ComponentInfo> },
     ProcessList { processes: Vec<ProcessInfo> },
     Events { events: Vec<EventInfo>, stats: BusStatsInfo },
+    NetConnections { connections: Vec<ConnectionInfo> },
     /// The request was well-formed but couldn't be satisfied, or was
     /// malformed/unsupported-version. Never a crash, always this instead.
     Error { message: String },
