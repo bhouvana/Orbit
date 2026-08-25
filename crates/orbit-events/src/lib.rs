@@ -30,7 +30,20 @@ pub struct Event {
     /// What happened, dotted-namespace style (e.g. `"workspace.discover"`,
     /// `"process.snapshot"`, `"ipc.ping"`) — directive §11's "operation".
     pub operation: String,
-    /// Workspace root the event is scoped to, when applicable.
+    /// The process this event is about, when there is one — directive
+    /// §11's "process" field, added GEN 8 once real producers needed it
+    /// (the three ETW traces: `etw.process_*`/`etw.file_*`/`etw.net_*`).
+    /// `None` for events about Core itself, not a process (`ipc.ping`,
+    /// `ipc.status`, ...). This is the correlation key GEN 8's
+    /// workspace-filtered `Events` query joins against — see
+    /// `docs/adr/013-workspace-event-correlation.md`.
+    pub pid: Option<u32>,
+    /// Workspace root the event is scoped to, when applicable. Populated by
+    /// some IPC-level producers directly (`workspace.discover`, ...); for
+    /// ETW-sourced events this stays `None` at emit time (Core has no
+    /// "these are the workspaces I'm watching" registry) and is instead
+    /// computed at query time by `Events{workspace}` cross-referencing
+    /// `pid` above against `ProcessGraph::for_workspace` — see ADR-013.
     pub workspace: Option<String>,
     /// Short human-readable extra context.
     pub detail: Option<String>,
@@ -73,12 +86,12 @@ impl EventBus {
     /// exceeds capacity. Never blocks, never fails — an event bus that can
     /// reject an emit is worse than one that drops with visibility.
     /// Returns the assigned id.
-    pub fn emit(&self, operation: impl Into<String>, workspace: Option<String>, detail: Option<String>) -> u64 {
+    pub fn emit(&self, operation: impl Into<String>, pid: Option<u32>, workspace: Option<String>, detail: Option<String>) -> u64 {
         let mut inner = self.inner.lock().unwrap();
         let id = inner.next_id;
         inner.next_id += 1;
         inner.received += 1;
-        inner.buffer.push_back(Event { id, timestamp: SystemTime::now(), operation: operation.into(), workspace, detail });
+        inner.buffer.push_back(Event { id, timestamp: SystemTime::now(), operation: operation.into(), pid, workspace, detail });
         while inner.buffer.len() > inner.capacity {
             inner.buffer.pop_front();
             inner.dropped += 1;
@@ -108,17 +121,17 @@ mod tests {
     #[test]
     fn emit_assigns_monotonically_increasing_ids() {
         let bus = EventBus::new(10);
-        let a = bus.emit("test.a", None, None);
-        let b = bus.emit("test.b", None, None);
+        let a = bus.emit("test.a", None, None, None);
+        let b = bus.emit("test.b", None, None, None);
         assert!(b > a);
     }
 
     #[test]
     fn recent_returns_events_oldest_first_up_to_limit() {
         let bus = EventBus::new(10);
-        bus.emit("test.1", None, None);
-        bus.emit("test.2", None, None);
-        bus.emit("test.3", None, None);
+        bus.emit("test.1", None, None, None);
+        bus.emit("test.2", None, None, None);
+        bus.emit("test.3", None, None, None);
 
         let events = bus.recent(2);
 
@@ -130,9 +143,9 @@ mod tests {
     #[test]
     fn overflow_evicts_oldest_and_counts_as_dropped_not_lost_silently() {
         let bus = EventBus::new(2);
-        bus.emit("test.1", None, None);
-        bus.emit("test.2", None, None);
-        bus.emit("test.3", None, None); // evicts test.1
+        bus.emit("test.1", None, None, None);
+        bus.emit("test.2", None, None, None);
+        bus.emit("test.3", None, None, None); // evicts test.1
 
         let stats = bus.stats();
         let events = bus.recent(10);
@@ -146,7 +159,7 @@ mod tests {
     #[test]
     fn zero_capacity_drops_everything_but_still_counts_it() {
         let bus = EventBus::new(0);
-        bus.emit("test.1", None, None);
+        bus.emit("test.1", None, None, None);
 
         let stats = bus.stats();
         assert_eq!(stats.received, 1);
@@ -163,7 +176,7 @@ mod tests {
                 let bus = Arc::clone(&bus);
                 std::thread::spawn(move || {
                     for _ in 0..100 {
-                        bus.emit("test.concurrent", None, None);
+                        bus.emit("test.concurrent", None, None, None);
                     }
                 })
             })
@@ -176,5 +189,17 @@ mod tests {
         assert_eq!(stats.received, 800);
         assert_eq!(stats.dropped, 0);
         assert_eq!(stats.buffered, 800);
+    }
+
+    #[test]
+    fn emit_records_pid_when_the_producer_has_one() {
+        let bus = EventBus::new(10);
+        bus.emit("etw.process_started", Some(4242), None, None);
+        bus.emit("ipc.ping", None, None, None);
+
+        let events = bus.recent(10);
+
+        assert_eq!(events[0].pid, Some(4242), "an ETW-shaped event must carry its subject's pid");
+        assert_eq!(events[1].pid, None, "an event about Core itself has no subject process");
     }
 }
