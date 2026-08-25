@@ -9,7 +9,7 @@ Format: [`000-template.md`](000-template.md). An ADR is written **after** the de
 | 003 | [Workspace Graph model](003-workspace-graph-model.md) | GEN 2 | accepted |
 | 004 | [Process graph model](004-process-graph-model.md) | GEN 3 | accepted |
 | 005 | [Event schema and bus](005-event-schema-and-bus.md) | GEN 4 | accepted |
-| 006 | ETW integration | GEN 5 | not written — depends on `../windows-mechanisms.md` §1 |
+| 006 | [ETW process telemetry](006-etw-process-telemetry.md) | GEN 5 | accepted |
 | 007 | Filesystem instrumentation (ETW vs. minifilter vs. hybrid) | GEN 6 | not written — depends on `../windows-mechanisms.md` §2 measurement plan |
 | 008 | Network attribution | GEN 7 | not written |
 | 009 | Snapshot model | GEN 10 | not written |

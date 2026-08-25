@@ -17,6 +17,8 @@ Default position (directive §10): **user-mode first.** Kernel mode is used only
 
 `PsSetCreateProcessNotifyRoutineEx` gives synchronous, blocking, zero-loss notification and is the only way to *veto* process creation. Orbit does not need to veto process creation — it needs to *observe* it and attribute it to a workspace. ETW's `Kernel-Process` provider already gets this from the same kernel instrumentation point (the kernel process-notify infrastructure is what feeds the ETW provider), at user-mode privilege, with no driver, no signing burden, and no crash-the-whole-OS blast radius. The only capability lost is real-time blocking and the tiny reduction in event latency/loss — neither of which the roadmap through GEN 9 requires. Job Objects are added later, in user mode, for processes Orbit itself launches.
 
+**GEN 5 implementation-time refinement:** the provider actually consumed is the classic MOF "Process" kernel provider (GUID `3d6fa8d0-fe05-11d0-9dda-00c04fd7ba7c`, `EVENT_TRACE_FLAG_PROCESS`), not the modern manifest-based `Microsoft-Windows-Kernel-Process` GUID named above — both observe the same underlying kernel instrumentation point, but the Rust ETW consumption library chosen at implementation time (`ferrisetw`, see ADR-006) is built and exercised, in its own examples, around the classic provider. Per this document's own closing line ("verify... at implementation time, not against this document") — see [ADR-006](adr/006-etw-process-telemetry.md) for the full reasoning.
+
 ## 2. Filesystem activity (GEN 6)
 
 **Available mechanisms:**

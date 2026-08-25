@@ -41,6 +41,8 @@ A third boundary is deferred, not eliminated: **kernel driver ↔ user space**, 
 
 ### Core ↔ Windows (ETW / process / filesystem observation)
 
+**GEN 5 update:** the process half of this boundary is now real code, not just anticipated (see [ADR-006](adr/006-etw-process-telemetry.md)). Verified in an unelevated dev session: Core attempts the kernel process trace at startup, and a denied attempt (`SeSystemProfilePrivilege` missing) degrades to a recorded `etw.unavailable` event — Core does not crash, does not retry with broader rights, and does not otherwise attempt to escalate. The redaction mitigation below is applied directly: no `CommandLine` field is captured at all. The elevated success path (real privilege, real kernel telemetry flowing) is implemented but not yet run-verified — tracked as an open item in ADR-006, not assumed safe by extrapolation.
+
 | Threat | Scenario | Mitigation |
 |---|---|---|
 | Information disclosure | Orbit observes and stores command lines, file paths, or environment variables containing secrets, then a snapshot/export leaks them | Redaction pass before persistence (directive §31); default to *not* capturing full env var values, only names, unless a workspace explicitly opts in; never capture file contents |

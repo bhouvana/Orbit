@@ -4,24 +4,24 @@ A system-level developer workspace platform for Windows.
 
 Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
 
-## Status: GEN 4 — Event System
+## Status: GEN 5 — Windows Telemetry (ETW)
 
-GEN 0 (research, no code), GEN 1 (Orbit Core: workspace identity, config, IPC foundation), GEN 2 (workspace discovery), and GEN 3 (process graph) are complete — see below. GEN 4 added the event system: a bounded, loss-visible event bus that Core's own request handling now emits into, and an `orbit events` command to read it back.
+GEN 0 (research, no code) through GEN 4 (event system) are complete — see below. GEN 5 added live process telemetry: a kernel ETW trace (classic "Process" provider) that reports process start/exit as it happens, not just at snapshot time — gracefully degraded when Core isn't running elevated.
 
 ```
 cargo build --workspace
 cargo test --workspace
-./target/debug/orbit-core.exe &      # run the server
+./target/debug/orbit-core.exe &      # run the server (add "as Administrator" for live ETW)
 ./target/debug/orbit.exe ping        # pong from orbit-core (pid ..., v0.1.0)
-./target/debug/orbit.exe status
+./target/debug/orbit.exe status      # now also reports etw=active|unavailable
 ./target/debug/orbit.exe workspace .
 ./target/debug/orbit.exe discover .  # git (branch), rust, node, ... — whatever this dir contains
 ./target/debug/orbit.exe ps          # every process visible to this session
 ./target/debug/orbit.exe ps <path>   # processes whose executable lives under <path>
-./target/debug/orbit.exe events      # what Core has done recently, with a received/dropped/buffered summary
+./target/debug/orbit.exe events      # what Core has done recently — including live etw.process_* events if elevated
 ```
 
-Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph), `crates/orbit-process` (process discovery + graph), `crates/orbit-events` (event bus). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-005](docs/adr/005-event-schema-and-bus.md) and [ADR-011](docs/adr/011-telemetry-retention-policy.md) for what was actually built and why.
+Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph), `crates/orbit-process` (process discovery + graph), `crates/orbit-events` (event bus), `crates/orbit-etw` (kernel ETW process telemetry). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-006](docs/adr/006-etw-process-telemetry.md) and [ADR-011](docs/adr/011-telemetry-retention-policy.md) for what was actually built and why.
 
 ### GEN 0 — Research and Windows Lab
 
