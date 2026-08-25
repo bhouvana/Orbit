@@ -10,15 +10,23 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     #[serde(default = "default_log_level")]
     pub log_level: String,
+    /// Max events the in-process event bus (GEN 4) holds before evicting the
+    /// oldest — see `orbit_events::EventBus` and ADR-011.
+    #[serde(default = "default_event_buffer_capacity")]
+    pub event_buffer_capacity: usize,
 }
 
 fn default_log_level() -> String {
     "info".to_string()
 }
 
+fn default_event_buffer_capacity() -> usize {
+    1024
+}
+
 impl Default for Config {
     fn default() -> Self {
-        Config { log_level: default_log_level() }
+        Config { log_level: default_log_level(), event_buffer_capacity: default_event_buffer_capacity() }
     }
 }
 

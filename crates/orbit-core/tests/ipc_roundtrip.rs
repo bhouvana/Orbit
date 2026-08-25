@@ -178,6 +178,44 @@ fn process_list_filtered_by_a_bogus_workspace_path_is_an_empty_list_not_an_error
 }
 
 #[test]
+fn events_reports_recorded_ipc_activity() {
+    let name = unique_pipe_name("events");
+    start_server(name.clone());
+
+    let _ = roundtrip(&name, Request::new(RequestBody::Ping));
+    let resp = roundtrip(&name, Request::new(RequestBody::Events { limit: 10 }));
+
+    match resp.body {
+        ResponseBody::Events { events, stats } => {
+            assert!(events.iter().any(|e| e.operation == "ipc.ping"));
+            assert!(stats.received >= 1);
+        }
+        other => panic!("expected Events, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_events_query_does_not_observe_its_own_event() {
+    let name = unique_pipe_name("events-self");
+    start_server(name.clone());
+
+    let first = roundtrip(&name, Request::new(RequestBody::Events { limit: 10 }));
+    let first_events = match first.body {
+        ResponseBody::Events { events, .. } => events,
+        other => panic!("expected Events, got {other:?}"),
+    };
+    assert!(!first_events.iter().any(|e| e.operation == "ipc.events"), "a query must not see the event it itself generates");
+
+    let second = roundtrip(&name, Request::new(RequestBody::Events { limit: 10 }));
+    match second.body {
+        ResponseBody::Events { events, .. } => {
+            assert!(events.iter().any(|e| e.operation == "ipc.events"), "a later query must see the earlier query's recorded event");
+        }
+        other => panic!("expected Events, got {other:?}"),
+    }
+}
+
+#[test]
 fn unsupported_protocol_version_gets_an_error_response() {
     let name = unique_pipe_name("badversion");
     start_server(name.clone());

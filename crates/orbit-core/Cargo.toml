@@ -15,6 +15,7 @@ path = "src/main.rs"
 orbit-ipc = { path = "../orbit-ipc" }
 orbit-workspace = { path = "../orbit-workspace" }
 orbit-process = { path = "../orbit-process" }
+orbit-events = { path = "../orbit-events" }
 interprocess = "2"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
