@@ -46,6 +46,9 @@ pub enum RequestBody {
     /// to processes whose executable lives under `path`; `None` returns
     /// every process visible to this user session.
     ProcessList { workspace: Option<String> },
+    /// Read up to `limit` most recently emitted events, plus bus stats
+    /// (GEN 4).
+    Events { limit: usize },
 }
 
 /// Wire form of `orbit_workspace::Component`. `orbit-ipc` intentionally does
@@ -72,6 +75,28 @@ pub struct ProcessInfo {
     pub thread_count: u32,
 }
 
+/// Wire form of `orbit_events::Event`. Timestamp is milliseconds since the
+/// Unix epoch — a plain `u64`, not `SystemTime`, so this stays a flat DTO
+/// like `ComponentInfo`/`ProcessInfo` (`orbit-ipc` doesn't depend on
+/// `orbit-events` either).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EventInfo {
+    pub id: u64,
+    pub timestamp_ms: u64,
+    pub operation: String,
+    pub workspace: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// Wire form of `orbit_events::BusStats`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct BusStatsInfo {
+    pub received: u64,
+    pub dropped: u64,
+    pub buffered: usize,
+    pub capacity: usize,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Response {
     pub version: u32,
@@ -95,6 +120,7 @@ pub enum ResponseBody {
     Status { pid: u32, uptime_secs: u64, version: String },
     WorkspaceGraph { root: String, components: Vec<ComponentInfo> },
     ProcessList { processes: Vec<ProcessInfo> },
+    Events { events: Vec<EventInfo>, stats: BusStatsInfo },
     /// The request was well-formed but couldn't be satisfied, or was
     /// malformed/unsupported-version. Never a crash, always this instead.
     Error { message: String },
