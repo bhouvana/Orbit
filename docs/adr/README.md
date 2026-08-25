@@ -16,5 +16,6 @@ Format: [`000-template.md`](000-template.md). An ADR is written **after** the de
 | 010 | Environment reproduction | GEN 11 | not written |
 | 011 | [Telemetry retention policy](011-telemetry-retention-policy.md) | GEN 4 / revisited GEN 10 | accepted |
 | 012 | Security boundary hardening | GEN 17 | not written — builds on `../threat-model.md` |
+| 013 | [Workspace event correlation](013-workspace-event-correlation.md) | GEN 8 | accepted |
 
 This table grows as generations reveal decisions GEN 0 couldn't anticipate — it's a living backlog, not a fixed spec.
