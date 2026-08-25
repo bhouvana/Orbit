@@ -115,6 +115,38 @@ fn malformed_request_gets_an_error_response_and_the_server_keeps_serving() {
 }
 
 #[test]
+fn workspace_discover_reports_components_for_a_recognized_workspace() {
+    let name = unique_pipe_name("discover");
+    start_server(name.clone());
+    let dir = std::env::temp_dir().join(format!("orbit-gen2-ipc-discover-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+
+    let resp = roundtrip(&name, Request::new(RequestBody::WorkspaceDiscover { path: dir.display().to_string() }));
+    std::fs::remove_dir_all(&dir).ok();
+
+    match resp.body {
+        ResponseBody::WorkspaceGraph { components, .. } => {
+            assert!(components.iter().any(|c| c.kind == "rust"));
+        }
+        other => panic!("expected WorkspaceGraph, got {other:?}"),
+    }
+}
+
+#[test]
+fn workspace_discover_for_a_missing_path_is_an_error_response_not_a_crash() {
+    let name = unique_pipe_name("discover-missing");
+    start_server(name.clone());
+
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::WorkspaceDiscover { path: "Z:\\definitely-does-not-exist-8f3c1a".to_string() }),
+    );
+
+    assert!(matches!(resp.body, ResponseBody::Error { .. }));
+}
+
+#[test]
 fn unsupported_protocol_version_gets_an_error_response() {
     let name = unique_pipe_name("badversion");
     start_server(name.clone());

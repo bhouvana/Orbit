@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 orbit-ipc = { path = "../orbit-ipc" }
+orbit-workspace = { path = "../orbit-workspace" }
 interprocess = "2"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"

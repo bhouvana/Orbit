@@ -67,5 +67,20 @@ fn handle_request(body: RequestBody, pid: u32, started: Instant) -> Response {
             uptime_secs: started.elapsed().as_secs(),
             version: VERSION.to_string(),
         }),
+        RequestBody::WorkspaceDiscover { path } => match orbit_workspace::discover(Path::new(&path)) {
+            Ok(graph) => Response::new(ResponseBody::WorkspaceGraph {
+                root: graph.root.display().to_string(),
+                components: graph
+                    .components
+                    .into_iter()
+                    .map(|c| orbit_ipc::ComponentInfo {
+                        kind: c.kind.as_str().to_string(),
+                        evidence: c.evidence.display().to_string(),
+                        detail: c.detail,
+                    })
+                    .collect(),
+            }),
+            Err(e) => Response::error(format!("cannot discover workspace at '{path}': {e}")),
+        },
     }
 }
