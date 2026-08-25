@@ -39,6 +39,21 @@ pub enum RequestBody {
     WorkspaceId { path: String },
     /// Core's own status: pid, uptime, version.
     Status,
+    /// Discover the ecosystems (Git/Node/Rust/.../WSL) present at a
+    /// filesystem path and assemble the initial Workspace Graph (GEN 2).
+    WorkspaceDiscover { path: String },
+}
+
+/// Wire form of `orbit_workspace::Component`. `orbit-ipc` intentionally does
+/// not depend on `orbit-workspace` — same boundary as `WorkspaceId` above,
+/// which doesn't reuse `orbit_core::Workspace` either. `kind` is the
+/// `ComponentKind::as_str()` value (e.g. `"rust"`, `"git"`), not a mirrored
+/// enum: one string field beats keeping two enums in sync for ten variants.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ComponentInfo {
+    pub kind: String,
+    pub evidence: String,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -62,6 +77,7 @@ pub enum ResponseBody {
     Pong { pid: u32, version: String },
     WorkspaceId { id: String, root: String },
     Status { pid: u32, uptime_secs: u64, version: String },
+    WorkspaceGraph { root: String, components: Vec<ComponentInfo> },
     /// The request was well-formed but couldn't be satisfied, or was
     /// malformed/unsupported-version. Never a crash, always this instead.
     Error { message: String },
