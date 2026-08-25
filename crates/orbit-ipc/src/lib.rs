@@ -127,7 +127,19 @@ pub enum ResponseBody {
         /// field never fails to parse a response from a server built before
         /// it existed.
         #[serde(default)]
-        etw_active: bool,
+        etw_process_active: bool,
+        /// Same as `etw_process_active`, for the GEN 6 file-activity trace.
+        /// Gated by the same privilege, so in practice these two agree —
+        /// tracked separately because each trace is its own `KernelTrace`
+        /// session and can fail independently (ADR-007).
+        #[serde(default)]
+        etw_file_active: bool,
+        /// This process's own accumulated CPU time in milliseconds — see
+        /// `orbit_process::self_cpu_time_ms`. `None` only if the underlying
+        /// Win32 call fails. `#[serde(default)]` for the same forward-
+        /// compatibility reason as the `etw_*` fields.
+        #[serde(default)]
+        cpu_time_ms: Option<u64>,
     },
     WorkspaceGraph { root: String, components: Vec<ComponentInfo> },
     ProcessList { processes: Vec<ProcessInfo> },
