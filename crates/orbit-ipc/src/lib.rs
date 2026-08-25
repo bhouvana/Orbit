@@ -47,8 +47,16 @@ pub enum RequestBody {
     /// every process visible to this user session.
     ProcessList { workspace: Option<String> },
     /// Read up to `limit` most recently emitted events, plus bus stats
-    /// (GEN 4).
-    Events { limit: usize },
+    /// (GEN 4). `workspace: Some(path)` filters to events whose `pid`
+    /// belongs to a process under `path` (GEN 8 correlation, ADR-013) —
+    /// same `for_workspace` cross-reference `ProcessList`/`NetConnections`
+    /// already use. `#[serde(default)]` so a client built before this field
+    /// existed still parses on either end.
+    Events {
+        limit: usize,
+        #[serde(default)]
+        workspace: Option<String>,
+    },
     /// Point-in-time TCP/UDP connections, owning PID included (GEN 7).
     /// `workspace: Some(path)` filters to connections owned by a process
     /// whose executable lives under `path` (same semantics as
@@ -90,6 +98,10 @@ pub struct EventInfo {
     pub id: u64,
     pub timestamp_ms: u64,
     pub operation: String,
+    /// The event's subject process, when it has one — GEN 8, `#[serde(default)]`
+    /// so an older server's response (no such field) still parses.
+    #[serde(default)]
+    pub pid: Option<u32>,
     pub workspace: Option<String>,
     pub detail: Option<String>,
 }
