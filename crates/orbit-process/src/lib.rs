@@ -74,18 +74,24 @@ impl ProcessGraph {
     /// PEB, which is undocumented territory directive §9 rules out. See
     /// ADR-004 Limitations.
     pub fn for_workspace(&self, workspace_root: &Path) -> Vec<&Process> {
-        // Both sides go through the same `canonicalize()` (which on Windows
-        // adds the `\\?\` verbatim prefix) so the comparison is apples to
-        // apples; a side that can't be canonicalized (bad root, process
-        // exited between snapshot and this call) falls back to its raw form
-        // instead of panicking, which just means it won't match — the
-        // conservative, never-crash default already used elsewhere here.
-        let root = canonical_or_self(workspace_root);
-        self.processes
-            .iter()
-            .filter(|p| p.image_path.as_deref().is_some_and(|img| canonical_or_self(img).starts_with(&root)))
-            .collect()
+        self.processes.iter().filter(|p| p.image_path.as_deref().is_some_and(|img| path_is_under(img, workspace_root))).collect()
     }
+}
+
+/// True if `path` lives under `root`. Both sides go through the same
+/// `canonicalize()` (which on Windows adds the `\\?\` verbatim prefix) so
+/// the comparison is apples to apples; a side that can't be canonicalized
+/// (bad root, a process that already exited, a path that was never a real
+/// filesystem path to begin with) falls back to its raw form instead of
+/// panicking, which just means it won't match — the conservative,
+/// never-crash default already used elsewhere in this crate.
+///
+/// Public (not just `for_workspace`'s private helper) because GEN 8's event
+/// correlation (`orbit-core`) needs the identical containment check for
+/// pids resolved from a process-start callback rather than a live
+/// `ProcessGraph` snapshot — see `docs/adr/013-workspace-event-correlation.md`.
+pub fn path_is_under(path: &Path, root: &Path) -> bool {
+    canonical_or_self(path).starts_with(canonical_or_self(root))
 }
 
 /// Snapshot every process currently visible to this user session.
@@ -169,6 +175,21 @@ fn enrich(pid: u32) -> (Option<PathBuf>, Option<u64>) {
     };
     let _guard = HandleGuard(handle);
     (query_image_path(handle), query_working_set(handle))
+}
+
+/// Standalone `OpenProcess` + `QueryFullProcessImageNameW` for one pid, the
+/// same call `enrich()` makes as part of a full Toolhelp snapshot walk, but
+/// usable on its own. GEN 8 needs this: the ETW process trace's own event
+/// data (`ProcessTraceEvent::image_file_name`) is only ever a bare filename
+/// (`orbit.exe`, never a path — confirmed against real elevated output, see
+/// ADR-013), so there's nothing to extract a workspace-containment answer
+/// from in the event itself. Calling this the instant a `Started` event
+/// fires (while the process is presumably still alive) is the only way to
+/// learn a short-lived process's real image path before it can exit —
+/// `None` if it already exited in that race window, same best-effort
+/// contract as `enrich`.
+pub fn image_path_of(pid: u32) -> Option<PathBuf> {
+    enrich(pid).0
 }
 
 fn query_image_path(handle: HANDLE) -> Option<PathBuf> {
@@ -469,6 +490,25 @@ mod tests {
         let matches = graph.for_workspace(&exe_dir);
 
         assert!(matches.iter().any(|p| p.pid == me.pid));
+    }
+
+    #[test]
+    fn image_path_of_resolves_this_processs_own_path() {
+        // Every process can always open a handle to itself — same
+        // guarantee `snapshot_enriches_this_process_with_its_own_image_path`
+        // already relies on, exercised here through the standalone
+        // function GEN 8 needs instead of a full snapshot walk.
+        let path = image_path_of(std::process::id());
+        assert!(path.is_some(), "a process must be able to resolve its own image path");
+    }
+
+    #[test]
+    fn path_is_under_matches_a_real_nested_path() {
+        let path = image_path_of(std::process::id()).unwrap();
+        let exe_dir = path.parent().unwrap();
+
+        assert!(path_is_under(&path, exe_dir));
+        assert!(!path_is_under(&path, Path::new(r"Z:\definitely-does-not-exist-8f3c1a")));
     }
 
     #[test]

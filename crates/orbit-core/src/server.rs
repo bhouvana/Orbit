@@ -15,26 +15,81 @@ use interprocess::local_socket::{
 };
 use orbit_events::EventBus;
 use orbit_ipc::{read_message, write_message, Request, RequestBody, Response, ResponseBody, PROTOCOL_VERSION};
+use std::collections::{HashMap, VecDeque};
 use std::io::BufReader;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Bounded pid → image-path history, populated the instant a process-start
+/// event fires (`ProcessEventKind::Started`/`AlreadyRunning`) via
+/// `orbit_process::image_path_of`. Exists for one reason: a workspace-
+/// filtered `Events` query (GEN 8, ADR-013) needs to know whether a pid
+/// belongs to a workspace, but a live `ProcessGraph::for_workspace()`
+/// snapshot — taken at *query* time — can never find a process that already
+/// exited by then (confirmed by real elevated evidence, not theoretical;
+/// see ADR-013). This is what lets a short-lived process's events still be
+/// attributed after the fact. FIFO-evicted like `EventBus` (ADR-011's
+/// bounded-retention discipline) — "recently seen," not "every process
+/// ever observed."
+struct PidHistory {
+    capacity: usize,
+    order: VecDeque<u32>,
+    paths: HashMap<u32, PathBuf>,
+}
+
+impl PidHistory {
+    fn new(capacity: usize) -> Self {
+        PidHistory { capacity, order: VecDeque::new(), paths: HashMap::new() }
+    }
+
+    fn record(&mut self, pid: u32, image_path: PathBuf) {
+        if !self.paths.contains_key(&pid) {
+            self.order.push_back(pid);
+            while self.order.len() > self.capacity {
+                if let Some(evicted) = self.order.pop_front() {
+                    self.paths.remove(&evicted);
+                }
+            }
+        }
+        self.paths.insert(pid, image_path);
+    }
+
+    fn image_path(&self, pid: u32) -> Option<&Path> {
+        self.paths.get(&pid).map(PathBuf::as_path)
+    }
+}
 
 /// Everything a connection handler needs that isn't per-request. Introduced
 /// GEN 6 when a second `etw_*_active` flag made passing loose parameters
 /// through `handle_connection`/`handle_request` unwieldy — a small `&`-passed
 /// struct instead of five-plus positional bools/primitives. `bus` stays an
 /// `Arc` here (not unwrapped) because the ETW trace callbacks hold their own
-/// clones of it for Core's whole lifetime.
+/// clones of it for Core's whole lifetime; `pid_history` for the same reason
+/// (GEN 8) plus needing `Mutex` since it's actually mutated, not just read,
+/// from that callback thread.
 struct ServerState {
     pid: u32,
     started: Instant,
     bus: Arc<EventBus>,
+    pid_history: Arc<Mutex<PidHistory>>,
     etw_process_active: bool,
     etw_file_active: bool,
     etw_network_active: bool,
+}
+
+/// Same containment answer `ProcessGraph::for_workspace` gives for a
+/// currently-running process, extended to a pid that's since exited via
+/// `pid_history` — GEN 8's actual fix for the gap ADR-013 documented.
+/// `live_pids` is computed once per query (not per event — `for_workspace`
+/// itself does a full process snapshot, too expensive to repeat per event).
+fn pid_belongs_to_workspace(pid: u32, live_pids: &std::collections::HashSet<u32>, pid_history: &Mutex<PidHistory>, workspace_root: &str) -> bool {
+    if live_pids.contains(&pid) {
+        return true;
+    }
+    pid_history.lock().unwrap().image_path(pid).is_some_and(|img| orbit_process::path_is_under(img, Path::new(workspace_root)))
 }
 
 /// Run the IPC server on `pipe_name`. Blocks forever, accepting connections
@@ -47,6 +102,11 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
     // spawns internally for each trace (see ADR-006/ADR-007). `EventBus` is
     // `Sync` (Mutex-guarded, GEN 4/ADR-005), so the `Arc` clone is enough.
     let bus = Arc::new(EventBus::new(config.event_buffer_capacity));
+    // ponytail: fixed capacity, not a `Config` field like the event bus's —
+    // nothing yet needs this tuned independently. Revisit together if real
+    // usage shows the event bus's own capacity needs to grow (ADR-007/008
+    // already flagged that as unresolved) and this should scale with it.
+    let pid_history = Arc::new(Mutex::new(PidHistory::new(512)));
 
     // GEN 5/6: best-effort live process/file traces. A non-elevated Core
     // (the common case — see docs/threat-model.md) can't start these; that
@@ -56,6 +116,7 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
     // so neither trace is dropped/stopped immediately after starting. Two
     // independent `KernelTrace` sessions, so one can fail without the other.
     let process_bus = Arc::clone(&bus);
+    let process_pid_history = Arc::clone(&pid_history);
     let (_process_trace, etw_process_active) = match orbit_etw::run_process_trace(move |ev| {
         let operation = match ev.kind {
             orbit_etw::ProcessEventKind::Started => "etw.process_started",
@@ -63,6 +124,21 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
             orbit_etw::ProcessEventKind::AlreadyRunning => "etw.process_seen",
         };
         process_bus.emit(operation, Some(ev.pid), None, Some(format!("pid={} ppid={} {}", ev.pid, ev.ppid, ev.image_file_name.as_deref().unwrap_or("?"))));
+
+        // GEN 8 (ADR-013): the event above only ever carries a bare
+        // filename (`ev.image_file_name`), never a path — nothing to check
+        // workspace containment against later. Resolve the real path now,
+        // while the process is presumably still alive (`Started`/
+        // `AlreadyRunning` only — an `Exited` process can't be opened
+        // anymore, and by then it's too late to matter anyway). Best-effort:
+        // a process that already exited in this race window just doesn't
+        // get cached, same as every other "can't enrich this one" case in
+        // `orbit-process`.
+        if !matches!(ev.kind, orbit_etw::ProcessEventKind::Exited) {
+            if let Some(path) = orbit_process::image_path_of(ev.pid) {
+                process_pid_history.lock().unwrap().record(ev.pid, path);
+            }
+        }
     }) {
         Ok(trace) => {
             bus.emit("etw.process_started_tracing", None, None, None);
@@ -138,7 +214,7 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
         }
     };
 
-    let state = ServerState { pid: std::process::id(), started: Instant::now(), bus, etw_process_active, etw_file_active, etw_network_active };
+    let state = ServerState { pid: std::process::id(), started: Instant::now(), bus, pid_history, etw_process_active, etw_file_active, etw_network_active };
 
     for conn in listener.incoming() {
         // A single bad connection attempt (e.g. the peer vanished mid-accept)
@@ -271,14 +347,14 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             Err(e) => Response::error(format!("cannot snapshot connections: {e}")),
         },
         RequestBody::Events { limit, workspace } => {
-            // GEN 8 correlation (ADR-013): same pid-set cross-reference
-            // `ProcessList`/`NetConnections` already use, applied to the
-            // event stream. `pid` is the join key `Event` gained this
-            // generation specifically so this doesn't need string-parsing
-            // `detail`. An event with no `pid` (e.g. `ipc.ping`) is about
-            // Core itself, not a workspace's process — excluded when a
-            // filter is active, same as it would be from a process list.
-            let pids: Option<std::collections::HashSet<u32>> = workspace.as_deref().map(|path| {
+            // GEN 8 correlation (ADR-013), extended: same pid-set cross-
+            // reference `ProcessList`/`NetConnections` use for currently-
+            // running processes, plus `pid_history` (this file) for a pid
+            // that's since exited — a live snapshot alone can never find
+            // those, confirmed by real elevated evidence, not theoretical.
+            // An event with no `pid` (e.g. `ipc.ping`) is about Core itself,
+            // not a workspace's process — excluded when a filter is active.
+            let live_pids: Option<std::collections::HashSet<u32>> = workspace.as_deref().map(|path| {
                 orbit_process::snapshot()
                     .map(|graph| graph.for_workspace(Path::new(path)).iter().map(|p| p.pid).collect())
                     .unwrap_or_default()
@@ -286,7 +362,11 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             let events = bus
                 .recent(limit)
                 .into_iter()
-                .filter(|e| pids.as_ref().is_none_or(|pids| e.pid.is_some_and(|pid| pids.contains(&pid))))
+                .filter(|e| match (&workspace, e.pid) {
+                    (None, _) => true,
+                    (Some(_), None) => false,
+                    (Some(path), Some(pid)) => pid_belongs_to_workspace(pid, live_pids.as_ref().unwrap(), &state.pid_history, path),
+                })
                 .map(|e| to_event_info(e, workspace.as_deref()))
                 .collect();
             let stats = bus.stats();
@@ -323,6 +403,34 @@ fn to_event_info(e: orbit_events::Event, matched_workspace: Option<&str>) -> orb
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pid_belongs_to_workspace_finds_a_pid_only_in_history_not_live_pids() {
+        // The real GEN 8 fix (ADR-013): a pid that already exited (so it's
+        // absent from `live_pids`, exactly like `for_workspace` would
+        // report for it now) must still be attributable via `pid_history` —
+        // real image path, not a fabricated one.
+        let path = orbit_process::image_path_of(std::process::id()).expect("this process can resolve its own path");
+        let exe_dir = path.parent().unwrap().to_str().unwrap();
+        let history = Mutex::new(PidHistory::new(10));
+        history.lock().unwrap().record(std::process::id(), path.clone());
+        let live_pids = std::collections::HashSet::new(); // empty: "not currently running" per the live snapshot
+
+        assert!(pid_belongs_to_workspace(std::process::id(), &live_pids, &history, exe_dir));
+        assert!(!pid_belongs_to_workspace(999_999_999, &live_pids, &history, exe_dir), "an unrecorded pid must not match");
+    }
+
+    #[test]
+    fn pid_history_evicts_oldest_past_capacity() {
+        let mut history = PidHistory::new(2);
+        history.record(1, PathBuf::from(r"C:\a"));
+        history.record(2, PathBuf::from(r"C:\b"));
+        history.record(3, PathBuf::from(r"C:\c")); // evicts pid 1
+
+        assert!(history.image_path(1).is_none());
+        assert!(history.image_path(2).is_some());
+        assert!(history.image_path(3).is_some());
+    }
 
     fn raw_event(pid: Option<u32>, workspace: Option<&str>) -> orbit_events::Event {
         orbit_events::Event {
