@@ -178,6 +178,21 @@ fn to_process_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Opt
 // not a process id — so `record.process_id()` (the event header PID) is
 // used, same reasoning as the classic-provider attempt: file operations are
 // logged synchronously in the calling thread's own context.
+//
+// ponytail: even keyword-scoped to just Create+DeletePath, this is
+// system-wide — every process's file creates, not just a workspace's. A
+// real elevated measurement showed ~10,800 events in a few seconds from
+// ordinary background Windows activity (NGEN native-image compilation,
+// catalog verification) alone, unrelated to anything a developer workspace
+// would care about — 90%+ of them evicted against the default 1024-entry
+// bus. `ferrisetw`'s own `EventFilter::ByPids` exists for PID-scoping but
+// is documented (in the crate's own test suite) as having known
+// limitations; doing this properly means joining against GEN 3's process
+// graph (which processes belong to which workspace) — real scope beyond
+// GEN 6's smallest useful slice. Measured CPU overhead was low regardless
+// (~0.7% of Core's own process time across both traces during that same
+// burst) — the constraint is bus capacity/attribution scope, not raw
+// mechanism cost. See ADR-007.
 
 /// `KERNEL_FILE_KEYWORD_CREATE | KERNEL_FILE_KEYWORD_DELETE_PATH`.
 const FILE_TRACE_KEYWORDS: u64 = 0x80 | 0x400;
