@@ -11,7 +11,7 @@ Format: [`000-template.md`](000-template.md). An ADR is written **after** the de
 | 005 | [Event schema and bus](005-event-schema-and-bus.md) | GEN 4 | accepted |
 | 006 | [ETW process telemetry](006-etw-process-telemetry.md) | GEN 5 | accepted |
 | 007 | [ETW filesystem telemetry (ETW vs. minifilter decision)](007-etw-filesystem-telemetry.md) | GEN 6 | accepted |
-| 008 | Network attribution | GEN 7 | not written |
+| 008 | [Network attribution](008-network-attribution.md) | GEN 7 | accepted |
 | 009 | Snapshot model | GEN 10 | not written |
 | 010 | Environment reproduction | GEN 11 | not written |
 | 011 | [Telemetry retention policy](011-telemetry-retention-policy.md) | GEN 4 / revisited GEN 10 | accepted |
