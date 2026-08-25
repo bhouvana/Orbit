@@ -22,10 +22,14 @@ fn main() {
             None => Err("usage: orbit discover <path>".to_string()),
         },
         Some("ps") => send(RequestBody::ProcessList { workspace: args.next() }),
-        Some(other) => {
-            Err(format!("unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path]"))
+        Some("events") => {
+            let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(20);
+            send(RequestBody::Events { limit })
         }
-        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]>".to_string()),
+        Some(other) => Err(format!(
+            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | events [limit]"
+        )),
+        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|events [limit]>".to_string()),
     };
 
     if let Err(message) = result {
@@ -84,6 +88,17 @@ fn print(body: ResponseBody) {
                     rss,
                     p.image_path.as_deref().unwrap_or("?")
                 );
+            }
+        }
+        ResponseBody::Events { events, stats } => {
+            println!("events: received={} dropped={} buffered={}/{}", stats.received, stats.dropped, stats.buffered, stats.capacity);
+            if stats.dropped > 0 {
+                println!("  warning: {} event(s) evicted before being read (buffer too small, or drained too rarely)", stats.dropped);
+            }
+            for e in events {
+                let ws = e.workspace.as_deref().unwrap_or("-");
+                let detail = e.detail.as_deref().unwrap_or("");
+                println!("  [{:>5}] {:<24} ws={:<20} {}", e.id, e.operation, ws, detail);
             }
         }
         ResponseBody::Error { message } => {
