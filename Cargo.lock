@@ -75,6 +75,7 @@ version = "0.1.0"
 dependencies = [
  "interprocess",
  "orbit-ipc",
+ "orbit-workspace",
  "serde",
  "toml",
 ]
@@ -86,6 +87,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "orbit-workspace"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"
