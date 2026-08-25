@@ -226,9 +226,10 @@ fn etw_traces_unavailable_without_elevation_are_reported_not_a_crash() {
         // ADR-006/ADR-007) — asserting the real, observed value, not a
         // hoped-for one. If this suite ever runs elevated, these assertions
         // failing is itself the useful signal that the environment changed.
-        ResponseBody::Status { etw_process_active, etw_file_active, cpu_time_ms, .. } => {
+        ResponseBody::Status { etw_process_active, etw_file_active, etw_network_active, cpu_time_ms, .. } => {
             assert!(!etw_process_active, "etw_process_active should be false without elevation");
             assert!(!etw_file_active, "etw_file_active should be false without elevation");
+            assert!(!etw_network_active, "etw_network_active should be false without elevation");
             assert!(cpu_time_ms.is_some(), "Core must always be able to read its own CPU time");
         }
         other => panic!("expected Status, got {other:?}"),
@@ -239,8 +240,45 @@ fn etw_traces_unavailable_without_elevation_are_reported_not_a_crash() {
         ResponseBody::Events { events, .. } => {
             assert!(events.iter().any(|e| e.operation == "etw.process_unavailable"), "an unelevated Core must record why the process trace didn't start, not stay silent");
             assert!(events.iter().any(|e| e.operation == "etw.file_unavailable"), "an unelevated Core must record why the file trace didn't start, not stay silent");
+            assert!(events.iter().any(|e| e.operation == "etw.net_unavailable"), "an unelevated Core must record why the network trace didn't start, not stay silent");
         }
         other => panic!("expected Events, got {other:?}"),
+    }
+}
+
+#[test]
+fn net_connections_includes_a_listener_this_test_opens() {
+    let name = unique_pipe_name("net");
+    start_server(name.clone());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a real ephemeral listener");
+    let port = listener.local_addr().unwrap().port();
+
+    let resp = roundtrip(&name, Request::new(RequestBody::NetConnections { workspace: None }));
+
+    match resp.body {
+        ResponseBody::NetConnections { connections } => {
+            assert!(
+                connections.iter().any(|c| c.pid == std::process::id() && c.local_port == port && c.protocol == "tcp"),
+                "this test's own listener on port {port} must appear in NetConnections"
+            );
+        }
+        other => panic!("expected NetConnections, got {other:?}"),
+    }
+}
+
+#[test]
+fn net_connections_filtered_by_a_bogus_workspace_path_is_an_empty_list_not_an_error() {
+    let name = unique_pipe_name("net-bogus");
+    start_server(name.clone());
+
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::NetConnections { workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()) }),
+    );
+
+    match resp.body {
+        ResponseBody::NetConnections { connections } => assert!(connections.is_empty()),
+        other => panic!("expected an empty NetConnections, got {other:?}"),
     }
 }
 
