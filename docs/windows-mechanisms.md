@@ -32,6 +32,8 @@ Default position (directive §10): **user-mode first.** Kernel mode is used only
 
 A minifilter is Windows' correct, sanctioned mechanism for this class of problem — this is not a "kernel is scary, avoid it" call. But it carries real cost: a Microsoft-allocated altitude (email `fsfcomm@microsoft.com`, months of lead time), EV-certificate attestation signing for anything outside a test-signed VM, WHQL/HLK burden for wide distribution, and a driver bug here can bluescreen or deadlock I/O system-wide — categorically higher blast radius than a user-mode crash. GEN 0 cannot yet produce the evidence to justify that cost, because no one has measured whether ETW's `Kernel-File` provider drops events or loses attribution fidelity under the I/O rates Orbit actually needs to handle (a `cargo build` or `node_modules` install can generate tens of thousands of file operations per second). **GEN 6 must run that measurement first** (event-loss rate, attribution accuracy, latency, CPU overhead, all under representative build workloads) before choosing. If ETW proves lossy or under-attributed at realistic rates, the minifilter becomes the evidenced choice and ADR-005 documents that with the data. If ETW holds up, no driver is built at all. Either outcome is written up — GEN 6 explicitly budgets time to evaluate "ETW-only vs. filter vs. hybrid" per the roadmap, not to build the filter by default.
 
+**GEN 6 measurement result:** ETW holds up — no minifilter built. [ADR-007](adr/007-etw-filesystem-telemetry.md) has the full story, including a real course correction the doc-vs-implementation gap forced: the classic MOF "FileIo" provider named above (`Kernel-File` in the loose sense) turned out, on real elevated measurement, to deliver either zero events (`DISK_FILE_IO` alone) or overwhelming unattributed noise (`FILE_IO` added); the modern manifest-based `Microsoft-Windows-Kernel-File` provider (a different GUID/mechanism, `UserTrace` not `KernelTrace`), keyword-filtered to Create+DeletePath, is what actually works — real attributed create/delete events at measured <1% CPU overhead. The open gap is workspace-scoping (system-wide capture currently, not filtered to a workspace's own processes) and event-bus sizing under real volume — both solvable in user mode, not evidence for a driver.
+
 ## 3. Network activity (GEN 7)
 
 **Available mechanisms:**
@@ -66,7 +68,7 @@ ETW real-time sessions have bounded kernel-mode buffers; a slow or blocked consu
 |---|---|---|---|
 | Process lifecycle | 3, 4–5 | ETW `Kernel-Process` | No |
 | Process resource accounting (Orbit-launched) | 3, 20 | Job Objects | No (uses existing kernel object, no driver) |
-| Filesystem activity | 6 | ETW `Kernel-File` + FltMgr trace events, **pending GEN 6 measurement** | Undecided — minifilter is the fallback if ETW is evidenced insufficient |
+| Filesystem activity | 6 | ETW, modern `Microsoft-Windows-Kernel-File` manifest provider (Create/DeletePath, keyword-filtered) — **measured, GEN 6 complete** | No — evidence supports ETW; workspace-scoping is the open follow-up, not a driver |
 | Network activity | 7 | ETW `TCPIP`/`AFD` + IP Helper | No |
 | Services | 9 | SCM API + ETW | No |
 | WSL / containers | 9 | `wslapi`/HCS user-mode APIs | No |

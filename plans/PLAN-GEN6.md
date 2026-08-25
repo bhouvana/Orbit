@@ -4,7 +4,7 @@ Scope per roadmap (`CLAUDE.md` §32 GEN 6) and `docs/windows-mechanisms.md` §2:
 
 ## Scope (this generation only)
 
-- Live file create/delete observation via the classic `FileIo` kernel MOF provider (`EVENT_TRACE_FLAG_DISK_FILE_IO`), same `ferrisetw` pattern as GEN 5's process trace.
+- Live file create/delete observation. Started with the classic `FileIo` kernel MOF provider (`EVENT_TRACE_FLAG_DISK_FILE_IO`), same `ferrisetw` pattern as GEN 5's process trace — abandoned on real evidence and replaced with the modern `Microsoft-Windows-Kernel-File` manifest provider, keyword-filtered. See ADR-007 for the full course correction.
 - Reuse GEN 4's event bus (`received`/`dropped`/`buffered`) as the loss-rate measurement instrument — no bespoke measurement tooling needed, it already tracks exactly what `windows-mechanisms.md` §6 asks for.
 - A real, if modest, CPU-overhead instrument: `orbit_process::self_cpu_time_ms()` (`GetProcessTimes` on Core's own process), surfaced on `Status`, so two reads bracketing a workload give a real before/after number without needing GEN 14's benchmark lab.
 - The actual measurement run, and the ETW-vs-minifilter decision it produces — done in collaboration with the user the same way GEN 5's elevated verification was (this agent isn't elevated in this session).
@@ -31,6 +31,6 @@ Scope per roadmap (`CLAUDE.md` §32 GEN 6) and `docs/windows-mechanisms.md` §2:
 - [x] `orbit-etw` file-trace code compiles against the real `ferrisetw` API (built standalone before wiring in, same discipline as GEN 5).
 - [x] `cargo test --workspace` passes — 39 tests, including the extended unelevated adversarial case.
 - [x] Real binaries, unelevated: both traces degrade gracefully, `cpu_time_ms` present. Real (unplanned) finding: `taskkill /F`-killing Core leaks the kernel trace session (`logman query -ets` showed `OrbitProcessTrace` still `Running` after the process was gone) — a concrete instance of ADR-001's already-documented "no graceful shutdown" limitation, now with evidence of what it actually costs.
-- [ ] Elevated measurement run (user, same pattern as GEN 5): real `Create`/`Delete` file events with PID attribution, and a loss-rate/CPU-overhead reading under a representative workload (`cargo build` in this repo).
-- [ ] ADR-007 finalized with that evidence — the ETW-vs-minifilter decision, honestly scoped to what one trial actually showed.
-- [ ] Status docs updated.
+- [x] Elevated measurement, four real rounds (user): classic provider abandoned (zero events, then noise-only), modern provider adopted, keyword-filtered after real volume evidence. Final round: correctly attributed `Created`/`Deleted` events with real filenames/PIDs, `received=10782 dropped=9758` from genuine unrelated background Windows activity, `cpu_time=608ms` over `uptime=83s` (~0.73% CPU across both traces).
+- [x] ADR-007 finalized with that evidence — ETW is sufficient, no minifilter justified; workspace-scoping and buffer sizing are the honest open follow-ups.
+- [x] Status docs updated.
