@@ -4,9 +4,9 @@ A system-level developer workspace platform for Windows.
 
 Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
 
-## Status: GEN 1 — Orbit Core
+## Status: GEN 2 — Workspace Discovery
 
-GEN 0 (research, no code) is complete — see below. GEN 1 built the smallest useful core: workspace identity, config, and an IPC foundation between `orbit-core` (server) and `orbit` (CLI), all in Rust.
+GEN 0 (research, no code) and GEN 1 (Orbit Core: workspace identity, config, IPC foundation) are complete — see below. GEN 2 added workspace discovery: recognizing Git, Node, Rust, Python, Go, Java, .NET, C/C++, Docker, and WSL from root-level markers, and assembling the initial Workspace Graph.
 
 ```
 cargo build --workspace
@@ -15,9 +15,10 @@ cargo test --workspace
 ./target/debug/orbit.exe ping        # pong from orbit-core (pid ..., v0.1.0)
 ./target/debug/orbit.exe status
 ./target/debug/orbit.exe workspace .
+./target/debug/orbit.exe discover .  # git (branch), rust, node, ... — whatever this dir contains
 ```
 
-Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary). See [ADR-001](docs/adr/001-orbit-core-architecture.md) and [ADR-002](docs/adr/002-ipc-protocol.md) for what was actually built and why.
+Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph). See [ADR-001](docs/adr/001-orbit-core-architecture.md), [ADR-002](docs/adr/002-ipc-protocol.md), and [ADR-003](docs/adr/003-workspace-graph-model.md) for what was actually built and why.
 
 ### GEN 0 — Research and Windows Lab
 
