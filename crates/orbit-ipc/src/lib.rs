@@ -42,6 +42,10 @@ pub enum RequestBody {
     /// Discover the ecosystems (Git/Node/Rust/.../WSL) present at a
     /// filesystem path and assemble the initial Workspace Graph (GEN 2).
     WorkspaceDiscover { path: String },
+    /// Snapshot running processes (GEN 3). `workspace: Some(path)` filters
+    /// to processes whose executable lives under `path`; `None` returns
+    /// every process visible to this user session.
+    ProcessList { workspace: Option<String> },
 }
 
 /// Wire form of `orbit_workspace::Component`. `orbit-ipc` intentionally does
@@ -54,6 +58,18 @@ pub struct ComponentInfo {
     pub kind: String,
     pub evidence: String,
     pub detail: Option<String>,
+}
+
+/// Wire form of `orbit_process::Process`. Same boundary reasoning as
+/// `ComponentInfo`: `orbit-ipc` doesn't depend on `orbit-process`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub ppid: u32,
+    pub name: String,
+    pub image_path: Option<String>,
+    pub working_set_bytes: Option<u64>,
+    pub thread_count: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -78,6 +94,7 @@ pub enum ResponseBody {
     WorkspaceId { id: String, root: String },
     Status { pid: u32, uptime_secs: u64, version: String },
     WorkspaceGraph { root: String, components: Vec<ComponentInfo> },
+    ProcessList { processes: Vec<ProcessInfo> },
     /// The request was well-formed but couldn't be satisfied, or was
     /// malformed/unsupported-version. Never a crash, always this instead.
     Error { message: String },
