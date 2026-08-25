@@ -25,12 +25,12 @@ fn main() {
         Some("net") => send(RequestBody::NetConnections { workspace: args.next() }),
         Some("events") => {
             let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(20);
-            send(RequestBody::Events { limit })
+            send(RequestBody::Events { limit, workspace: args.next() })
         }
         Some(other) => Err(format!(
-            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | events [limit]"
+            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | events [limit] [workspace-path]"
         )),
-        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|events [limit]>".to_string()),
+        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|events [limit] [workspace-path]>".to_string()),
     };
 
     if let Err(message) = result {
@@ -116,8 +116,9 @@ fn print(body: ResponseBody) {
             }
             for e in events {
                 let ws = e.workspace.as_deref().unwrap_or("-");
+                let pid = e.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".to_string());
                 let detail = e.detail.as_deref().unwrap_or("");
-                println!("  [{:>5}] {:<24} ws={:<20} {}", e.id, e.operation, ws, detail);
+                println!("  [{:>5}] {:<24} pid={:<8} ws={:<20} {}", e.id, e.operation, pid, ws, detail);
             }
         }
         ResponseBody::Error { message } => {
