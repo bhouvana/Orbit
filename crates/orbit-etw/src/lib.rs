@@ -29,6 +29,7 @@ use ferrisetw::provider::{kernel_providers, Provider};
 use ferrisetw::schema_locator::SchemaLocator;
 use ferrisetw::trace::{KernelTrace, UserTrace};
 use ferrisetw::EventRecord;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::SystemTime;
 
 // --- Process lifecycle (GEN 5) ---
@@ -271,4 +272,145 @@ fn to_file_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Option
     let file_name = parser.try_parse::<String>(field).ok();
 
     Some(FileTraceEvent { kind, pid: record.process_id(), file_name, timestamp: SystemTime::now() })
+}
+
+// --- Network activity (GEN 7) ---
+//
+// Modern manifest-based "Microsoft-Windows-Kernel-Network" provider — GUID
+// `7dd42a49-5329-4832-8dfd-43d979153a88` (verified against the published
+// manifest at
+// https://github.com/repnz/etw-providers-docs/blob/master/Manifests-Win10-18990/Microsoft-Windows-Kernel-Network.xml).
+// `docs/windows-mechanisms.md` §3 named "TCPIP"/"AFD" ETW providers at GEN
+// 0; at implementation time this is the one actually used — same kind of
+// implementation-time refinement ADR-006/007 made for process/file, and
+// this time it also matches `ferrisetw`'s own tested path: its
+// `examples/multiple_providers.rs` consumes this exact GUID via `UserTrace`
+// + `Provider::by_guid`, not the classic MOF `TcpIp` provider
+// (`kernel_providers::TCP_IP_PROVIDER` exists in the crate but has no
+// example exercising it) — the same "prefer the mechanism the crate's own
+// working example uses" reasoning ADR-007 already applied.
+//
+// Filtered by keyword (`ProviderBuilder::any`) to just
+// `KERNEL_NETWORK_KEYWORD_IPV4` (`0x10`). Event ID 12 (`Connectionattempted`)
+// and 13 (`Disconnectissued`) are the connection-*lifecycle* events — the
+// network analog of ADR-007's Create/Delete. IPv6, UDP, and TCP/UDP
+// send/receive (per-datagram volume, not lifecycle — the analog of
+// ADR-007's deferred Read/Write) are deliberately out of scope; see
+// PLAN-GEN7.md.
+//
+// `daddr`/`saddr`/`dport`/`sport` are documented (via the classic
+// `TcpIp_TypeGroup1` MOF class this manifest was generated from —
+// https://learn.microsoft.com/en-us/windows/win32/etw/tcpip-typegroup1 —
+// `Extension("IPAddrV4")`/`Extension("Port")`) as carrying raw network-byte-
+// order values, not TDH-formatted ones — parsed accordingly below
+// (`parse_ipv4`/`parse_port`). This is implemented against documented field
+// semantics, not yet checked against a live capture (no elevated session in
+// this environment) — flagged here, not asserted as verified; the pending
+// elevated round (PLAN-GEN7.md) either confirms it or corrects it, the same
+// discipline ADR-006/007 already established for other surprises (e.g.
+// `SetDelete` vs. `DeletePath`).
+
+/// `KERNEL_NETWORK_KEYWORD_IPV4`.
+const NETWORK_TRACE_KEYWORDS: u64 = 0x10;
+
+/// The `Microsoft-Windows-Kernel-Network` provider GUID.
+const KERNEL_NETWORK_PROVIDER_GUID: u128 = 0x7dd42a49_5329_4832_8dfd_43d979153a88;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetworkEventKind {
+    /// Event ID 12 — an outbound TCP connection was attempted.
+    TcpConnectAttempted,
+    /// Event ID 13 — a TCP disconnect was issued.
+    TcpDisconnectIssued,
+    /// Any other Kernel-Network event ID that slips past the keyword
+    /// filter — same diagnostic-safety-net role as `FileEventKind::Other`.
+    Other(u16),
+}
+
+#[derive(Debug, Clone)]
+pub struct NetworkTraceEvent {
+    pub kind: NetworkEventKind,
+    pub pid: u32,
+    pub local_addr: Option<IpAddr>,
+    pub local_port: Option<u16>,
+    pub remote_addr: Option<IpAddr>,
+    pub remote_port: Option<u16>,
+    pub timestamp: SystemTime,
+}
+
+/// A running network-activity trace. Same `Drop`/`stop()` contract as
+/// `ProcessTrace`/`FileTrace`.
+pub struct NetworkTrace(UserTrace);
+
+impl NetworkTrace {
+    pub fn stop(self) -> Result<(), String> {
+        self.0.stop().map_err(|e| format!("{e:?}"))
+    }
+}
+
+/// Start consuming TCP connection-lifecycle events; same non-blocking,
+/// fails-fast-if-not-elevated contract as `run_process_trace`/`run_file_trace`.
+/// A third, independent `UserTrace` — can fail without affecting the other
+/// two traces, same reasoning as ADR-007's file trace being independent of
+/// the process trace.
+pub fn run_network_trace(mut on_event: impl FnMut(NetworkTraceEvent) + Send + Sync + 'static) -> Result<NetworkTrace, String> {
+    let callback = move |record: &EventRecord, schema_locator: &SchemaLocator| {
+        if let Some(event) = to_network_event(record, schema_locator) {
+            on_event(event);
+        }
+    };
+
+    let provider = Provider::by_guid(KERNEL_NETWORK_PROVIDER_GUID).any(NETWORK_TRACE_KEYWORDS).add_callback(callback).build();
+
+    let trace = UserTrace::new()
+        .named("OrbitNetworkTrace".to_string())
+        .enable(provider)
+        .start_and_process()
+        .map_err(|e| format!("{e:?}"))?;
+
+    Ok(NetworkTrace(trace))
+}
+
+fn to_network_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Option<NetworkTraceEvent> {
+    let kind = match record.event_id() {
+        12 => NetworkEventKind::TcpConnectAttempted,
+        13 => NetworkEventKind::TcpDisconnectIssued,
+        other => NetworkEventKind::Other(other),
+    };
+    let schema = schema_locator.event_schema(record).ok()?;
+    let parser = Parser::create(record, &schema);
+
+    let pid = parser.try_parse::<u32>("PID").ok()?;
+    let local_addr = parse_ipv4(&parser, "saddr");
+    let remote_addr = parse_ipv4(&parser, "daddr");
+    let local_port = parse_port(&parser, "sport");
+    let remote_port = parse_port(&parser, "dport");
+
+    Some(NetworkTraceEvent { kind, pid, local_addr, local_port, remote_addr, remote_port, timestamp: SystemTime::now() })
+}
+
+/// TDH only formats a field as `IpAddr` when the schema declares an IPv4/v6
+/// `outType`; if the manifest omits it (plausible — see module comment),
+/// `try_parse::<IpAddr>` fails and this falls back to reading the field as a
+/// raw `u32` and reconstructing the original wire-order octets through a
+/// same-endianness round trip (`to_ne_bytes` after `from_ne_bytes` is an
+/// identity on any single host, unlike `to_be_bytes`, so it recovers the
+/// original 4 bytes regardless of the host's endianness) — never a value
+/// worth crashing over either way, hence the `Option`, same as every other
+/// best-effort field in this module.
+fn parse_ipv4(parser: &Parser, field: &str) -> Option<IpAddr> {
+    if let Ok(addr) = parser.try_parse::<IpAddr>(field) {
+        return Some(addr);
+    }
+    let raw = parser.try_parse::<u32>(field).ok()?;
+    Some(IpAddr::V4(Ipv4Addr::from(raw.to_ne_bytes())))
+}
+
+/// Ports in this schema are carried in raw network byte order (the classic
+/// `Extension("Port")` MOF qualifier this manifest descends from);
+/// `try_parse::<u16>` does a raw native-endian reinterpretation with no TDH
+/// formatting applied, so the byte swap here is explicit — see module
+/// comment for why this is a documented-but-unverified assumption.
+fn parse_port(parser: &Parser, field: &str) -> Option<u16> {
+    parser.try_parse::<u16>(field).ok().map(u16::swap_bytes)
 }
