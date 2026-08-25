@@ -41,7 +41,7 @@ A third boundary is deferred, not eliminated: **kernel driver ↔ user space**, 
 
 ### Core ↔ Windows (ETW / process / filesystem observation)
 
-**GEN 5 update:** the process half of this boundary is now real code, not just anticipated (see [ADR-006](adr/006-etw-process-telemetry.md)). Verified in an unelevated dev session: Core attempts the kernel process trace at startup, and a denied attempt (`SeSystemProfilePrivilege` missing) degrades to a recorded `etw.unavailable` event — Core does not crash, does not retry with broader rights, and does not otherwise attempt to escalate. The redaction mitigation below is applied directly: no `CommandLine` field is captured at all. The elevated success path (real privilege, real kernel telemetry flowing) is implemented but not yet run-verified — tracked as an open item in ADR-006, not assumed safe by extrapolation.
+**GEN 5 update:** the process half of this boundary is now real code, not just anticipated (see [ADR-006](adr/006-etw-process-telemetry.md)). Both outcomes verified: unelevated, Core attempts the kernel process trace at startup, a denied attempt (`SeSystemProfilePrivilege` missing) degrades to a recorded `etw.unavailable` event, and Core neither crashes nor retries with broader rights; elevated (verified by the user in a real Administrator session), the trace runs and reports real process start/exit activity with correct pid/ppid attribution. The redaction mitigation below is applied directly: no `CommandLine` field is captured at all.
 
 | Threat | Scenario | Mitigation |
 |---|---|---|

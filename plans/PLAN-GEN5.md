@@ -14,7 +14,7 @@ Scope per roadmap (`CLAUDE.md` §32 GEN 5) and `docs/repo-structure.md`: ETW int
 - Filesystem/network ETW (`Kernel-File`, `TCPIP`/`AFD`) — GEN 6/7, each with its own measurement-first gate already documented.
 - Correlating ETW process events with GEN 3's snapshot or GEN 2's workspace graph — GEN 8 (Workspace Correlation).
 - Measured overhead numbers (CPU/memory cost of running the trace) — the roadmap's own GEN 5 milestone says "measured overhead" but a real benchmark needs GEN 14's lab infrastructure to be meaningful, not a one-off number in an ADR; flagged, not silently skipped.
-- Elevated-path verification in *this* session — this dev environment is not running as Administrator, so only the graceful-degradation path was exercised for real this session. See ADR-006.
+- Elevated-path verification by this agent — this dev environment is not running as Administrator, and Claude did not self-elevate; the user verified the elevated path directly afterward (see ADR-006).
 
 ## Files touched
 
@@ -35,5 +35,6 @@ Scope per roadmap (`CLAUDE.md` §32 GEN 5) and `docs/repo-structure.md`: ETW int
 - [x] `orbit-etw` compiles against the real `ferrisetw` 1.2.0 API (verified by building the crate standalone before wiring it in — two real API mismatches caught this way: no `stop_if_exist` in the published version, and `add_callback` requires `Send + Sync`, not just `Send`).
 - [x] `cargo test --workspace` passes, including the real (not simulated) unelevated-degradation path.
 - [x] Real binaries: `orbit-core.exe` unelevated stays up and serves `status`/`events` correctly; `events` shows the real OS `Access is denied` error, not a crash.
-- [x] ADR-006 written after the above, describing what was actually built — including the honest limitation that the elevated happy path is unverified in this session.
+- [x] Elevated path verified by the user: `etw=active`, real `etw.process_started`/`etw.process_exited` pairs with correct pid/ppid, `dropped=0` at 472 events.
+- [x] ADR-006 written after the above, describing what was actually built.
 - [x] Status docs updated.

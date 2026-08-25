@@ -42,7 +42,20 @@ This refines (not contradicts) `docs/windows-mechanisms.md` §1, which named the
 
 **Real binaries, unelevated (the only privilege level available in this session):** `orbit-core.exe` started and stayed up; `orbit.exe status` reported `etw=unavailable (not running elevated)`; `orbit.exe events` showed `etw.unavailable` with the actual OS message (`Access is denied`, `HRESULT`/Win32 code matching `ERROR_ACCESS_DENIED`) followed by `ipc.status`, `received=2 dropped=0`. Core never crashed or refused to serve.
 
-**Not verified this session:** the elevated happy path (a live process actually starting while the trace is running, producing `etw.process_started`/`etw.process_seen`/`etw.process_exited` events with real PIDs and image paths). This dev environment is not running as Administrator (`SeSystemProfilePrivilege` unavailable in this session), and triggering a UAC elevation prompt wasn't attempted — an unrequested elevation prompt is disruptive and wasn't something the user asked for. To verify: run `orbit-core.exe` from an elevated terminal, then run any command (`notepad.exe`, `cargo build`, …) and check `orbit events` for `etw.process_started`/`etw.process_exited` with that process's real pid/image path, and `etw.process_seen` entries for whatever was already running when the trace started.
+**Elevated happy path — verified after the fact, by the user, in a real elevated session (not this agent's; no UAC prompt was triggered by Claude, matching the "don't self-elevate without being asked" call above).** The user ran `orbit-core.exe` from an Administrator PowerShell and confirmed `orbit status` reported `etw=active`, then drove real process churn and read `orbit events` back:
+
+```
+events: received=472 dropped=0 buffered=472/1024
+  [  452] etw.process_started      pid=10464 ppid=13148 docker.exe
+  [  453] etw.process_started      pid=13248 ppid=10464 conhost.exe
+  [  454] etw.process_exited       pid=10464 ppid=13148 docker.exe
+  [  455] etw.process_exited       pid=13248 ppid=10464 conhost.exe
+  ... (four more matching docker.exe/conhost.exe start→exit pairs)
+```
+
+Real pids, real parent/child relationships (`conhost.exe`'s `ppid` is its spawning `docker.exe`'s pid, not Core's), correctly ordered start-before-exit pairs, `dropped=0` even at 472 events against the 1024-entry buffer. This is Docker Desktop's helper-process churn happening live on the user's machine — exactly the kind of real developer-machine activity directive §32's GEN 5 milestone asks Orbit to observe. Both outcomes of `run_process_trace` (denied, and working) are now verified against real behavior, not one asserted and one assumed.
+
+
 
 ## Performance implications
 
@@ -64,4 +77,4 @@ See "Options considered."
 
 ## Limitations
 
-Only process lifecycle — no filesystem or network ETW yet (GEN 6/7, each already gated on their own measurement plan in `docs/windows-mechanisms.md`). No correlation between an `etw.process_*` event and the workspace/process-snapshot data GEN 2/3 already have (GEN 8). No measured overhead number. The elevated happy path is implemented and reviewed but not run-verified in this session — a real, stated gap, not rounded up to "done." No handling yet for the `DCEnd` (opcode 4) or `Defunct` (opcode 39) event types — both are silently skipped (`to_process_event` returns `None`), which is correct for `DCEnd` (a burst-boundary marker, not a process fact) but `Defunct`'s exact semantics weren't researched deeply enough to say confidently there's nothing worth surfacing there; revisit if it turns out to matter.
+Only process lifecycle — no filesystem or network ETW yet (GEN 6/7, each already gated on their own measurement plan in `docs/windows-mechanisms.md`). No correlation between an `etw.process_*` event and the workspace/process-snapshot data GEN 2/3 already have (GEN 8). No measured overhead number. No handling yet for the `DCEnd` (opcode 4) or `Defunct` (opcode 39) event types — both are silently skipped (`to_process_event` returns `None`), which is correct for `DCEnd` (a burst-boundary marker, not a process fact) but `Defunct`'s exact semantics weren't researched deeply enough to say confidently there's nothing worth surfacing there; revisit if it turns out to matter.
