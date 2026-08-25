@@ -74,12 +74,17 @@ name = "orbit-core"
 version = "0.1.0"
 dependencies = [
  "interprocess",
+ "orbit-events",
  "orbit-ipc",
  "orbit-process",
  "orbit-workspace",
  "serde",
  "toml",
 ]
+
+[[package]]
+name = "orbit-events"
+version = "0.1.0"
 
 [[package]]
 name = "orbit-ipc"
