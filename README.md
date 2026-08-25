@@ -6,7 +6,7 @@ Orbit's thesis: a developer workspace — source, toolchain, processes, services
 
 ## Status: GEN 7 — Network Observability
 
-GEN 0 (research, no code) through GEN 6 (filesystem telemetry via ETW, no minifilter needed) are complete. GEN 7 adds network attribution: a third live ETW trace (TCP connect/disconnect) plus IP Helper connection-table reconciliation — the latter needs no elevation and is verified for real (a test opens a real socket and finds it); the live trace's byte-order handling is implemented and unelevated-graceful but awaits an elevated round to confirm against a real capture (see [ADR-008](docs/adr/008-network-attribution.md)).
+GEN 0 (research, no code) through GEN 6 (filesystem telemetry via ETW, no minifilter needed) are complete. GEN 7 adds network attribution: a third live ETW trace (TCP connect/disconnect) plus IP Helper connection-table reconciliation — the latter needs no elevation and is verified for real (a test opens a real socket and finds it); the live trace was confirmed by the user in a real elevated session, real connect/disconnect pairs with addresses matching an independent mechanism (see [ADR-008](docs/adr/008-network-attribution.md)).
 
 ```
 cargo build --workspace
