@@ -1,0 +1,20 @@
+# ADR Index
+
+Format: [`000-template.md`](000-template.md). An ADR is written **after** the decision is implemented and validated (directive §34) — it documents reality, not intent. The table below is the backlog: decisions the roadmap will force, mapped to the generation that forces them. None of these files exist yet except where marked.
+
+| ADR | Title | Generation | Status |
+|---|---|---|---|
+| 001 | Orbit Core architecture | GEN 1 | not written — GEN 1 not started |
+| 002 | IPC protocol (CLI ↔ Core) | GEN 1 | not written |
+| 003 | Workspace Graph model | GEN 2 | not written |
+| 004 | Process graph model | GEN 3 | not written |
+| 005 | Event schema and bus | GEN 4 | not written |
+| 006 | ETW integration | GEN 5 | not written — depends on `../windows-mechanisms.md` §1 |
+| 007 | Filesystem instrumentation (ETW vs. minifilter vs. hybrid) | GEN 6 | not written — depends on `../windows-mechanisms.md` §2 measurement plan |
+| 008 | Network attribution | GEN 7 | not written |
+| 009 | Snapshot model | GEN 10 | not written |
+| 010 | Environment reproduction | GEN 11 | not written |
+| 011 | Telemetry retention policy | GEN 4 / revisited GEN 10 | not written |
+| 012 | Security boundary hardening | GEN 17 | not written — builds on `../threat-model.md` |
+
+This table grows as generations reveal decisions GEN 0 couldn't anticipate — it's a living backlog, not a fixed spec.
