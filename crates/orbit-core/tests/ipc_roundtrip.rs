@@ -305,6 +305,75 @@ fn events_filtered_by_a_bogus_workspace_path_is_an_empty_list_not_an_error() {
 }
 
 #[test]
+fn environment_reports_a_real_rust_toolchain_status_for_this_repo() {
+    let name = unique_pipe_name("env");
+    start_server(name.clone());
+    // This repo's own root is a real Rust workspace — real data, not a
+    // fixture built for the test.
+    let root = std::env::current_dir().unwrap();
+
+    let resp = roundtrip(&name, Request::new(RequestBody::Environment { path: root.display().to_string() }));
+
+    match resp.body {
+        ResponseBody::Environment { statuses, .. } => {
+            let rust = statuses.iter().find(|s| s.kind == "rust").expect("this repo's own Cargo.toml must be detected");
+            assert!(rust.actual.is_some(), "this dev machine really has rustc installed");
+        }
+        other => panic!("expected Environment, got {other:?}"),
+    }
+}
+
+#[test]
+fn environment_for_a_missing_path_is_an_error_response_not_a_crash() {
+    let name = unique_pipe_name("env-missing");
+    start_server(name.clone());
+
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::Environment { path: "Z:\\definitely-does-not-exist-8f3c1a".to_string() }),
+    );
+
+    assert!(matches!(resp.body, ResponseBody::Error { .. }));
+}
+
+#[test]
+fn services_includes_a_real_listener_this_test_opens() {
+    let name = unique_pipe_name("services");
+    start_server(name.clone());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a real ephemeral listener");
+    let port = listener.local_addr().unwrap().port();
+
+    let resp = roundtrip(&name, Request::new(RequestBody::Services { workspace: None }));
+
+    match resp.body {
+        ResponseBody::Services { services } => {
+            assert!(
+                services.iter().any(|s| s.pid == std::process::id() && s.local_port == port),
+                "this test's own listener must appear as a service, named after its owning process"
+            );
+        }
+        other => panic!("expected Services, got {other:?}"),
+    }
+}
+
+#[test]
+fn services_filtered_by_a_bogus_workspace_path_is_an_empty_list_not_an_error() {
+    let name = unique_pipe_name("services-bogus");
+    start_server(name.clone());
+    let _listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::Services { workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()) }),
+    );
+
+    match resp.body {
+        ResponseBody::Services { services } => assert!(services.is_empty()),
+        other => panic!("expected an empty Services, got {other:?}"),
+    }
+}
+
+#[test]
 fn unsupported_protocol_version_gets_an_error_response() {
     let name = unique_pipe_name("badversion");
     start_server(name.clone());
