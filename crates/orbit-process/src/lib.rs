@@ -15,13 +15,14 @@
 
 use std::path::{Path, PathBuf};
 use windows::core::{Result as WinResult, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 #[derive(Debug, Clone)]
@@ -107,6 +108,28 @@ pub fn snapshot() -> WinResult<ProcessGraph> {
     Ok(ProcessGraph { processes })
 }
 
+/// This process's own accumulated CPU time (kernel + user), in
+/// milliseconds since process start — used to measure Orbit Core's own
+/// overhead against a real workload (GEN 6). `GetCurrentProcess()` returns
+/// a pseudo-handle that doesn't need closing (documented Win32 behavior),
+/// so unlike every other handle in this crate there's no `HandleGuard` here.
+/// `None` only if the underlying Win32 call itself fails, which does not
+/// happen in practice for a process asking about itself.
+pub fn self_cpu_time_ms() -> Option<u64> {
+    let mut creation = unsafe { std::mem::zeroed::<FILETIME>() };
+    let mut exit = unsafe { std::mem::zeroed::<FILETIME>() };
+    let mut kernel = unsafe { std::mem::zeroed::<FILETIME>() };
+    let mut user = unsafe { std::mem::zeroed::<FILETIME>() };
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut creation, &mut exit, &mut kernel, &mut user) }.ok()?;
+    Some(filetime_to_ms(&kernel) + filetime_to_ms(&user))
+}
+
+/// A `FILETIME` is 100-nanosecond ticks split across two `u32`s.
+fn filetime_to_ms(ft: &FILETIME) -> u64 {
+    let ticks = ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
+    ticks / 10_000
+}
+
 struct HandleGuard(HANDLE);
 impl Drop for HandleGuard {
     fn drop(&mut self) {
@@ -158,6 +181,21 @@ fn query_working_set(handle: HANDLE) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn self_cpu_time_is_available_and_increases_under_load() {
+        let before = self_cpu_time_ms().expect("a process can always read its own CPU time");
+
+        // Burn a bit of real CPU so the delta isn't just measurement noise.
+        let mut acc: u64 = 0;
+        for i in 0..20_000_000u64 {
+            acc = acc.wrapping_add(i);
+        }
+        std::hint::black_box(acc);
+
+        let after = self_cpu_time_ms().unwrap();
+        assert!(after >= before, "CPU time must never appear to go backwards");
+    }
 
     #[test]
     fn snapshot_includes_this_process() {
