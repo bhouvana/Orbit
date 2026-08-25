@@ -346,6 +346,62 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             }
             Err(e) => Response::error(format!("cannot snapshot connections: {e}")),
         },
+        RequestBody::Environment { path } => match orbit_workspace::discover(Path::new(&path)) {
+            Ok(graph) => {
+                let statuses = orbit_workspace::environment(&graph);
+                let root = graph.root.display().to_string();
+                bus.emit("workspace.environment", None, Some(root.clone()), Some(format!("{} component(s)", statuses.len())));
+                Response::new(ResponseBody::Environment {
+                    root,
+                    statuses: statuses
+                        .into_iter()
+                        .map(|s| orbit_ipc::ToolchainStatusInfo {
+                            kind: s.kind.as_str().to_string(),
+                            declared: s.declared,
+                            actual: s.actual,
+                            matches: s.matches,
+                            package_manager: s.package_manager,
+                        })
+                        .collect(),
+                })
+            }
+            Err(e) => Response::error(format!("cannot discover workspace at '{path}': {e}")),
+        },
+        RequestBody::Services { workspace } => {
+            // Not a new mechanism: a join of ProcessList (GEN 3) and
+            // NetConnections (GEN 7), filtered to Listen — "this
+            // workspace's processes, and the ports they're listening on
+            // right now." A connection whose pid isn't in `pid_names`
+            // (either genuinely not this workspace's, or the process
+            // snapshot's best-effort enrichment couldn't resolve it) is
+            // silently excluded rather than shown with an unknown name —
+            // same conservative default as `for_workspace` itself.
+            match (orbit_process::snapshot(), orbit_process::snapshot_connections()) {
+                (Ok(pgraph), Ok(connections)) => {
+                    let procs: Vec<&orbit_process::Process> = match &workspace {
+                        Some(path) => pgraph.for_workspace(Path::new(path)),
+                        None => pgraph.processes.iter().collect(),
+                    };
+                    let pid_names: std::collections::HashMap<u32, &str> = procs.iter().map(|p| (p.pid, p.name.as_str())).collect();
+                    let services: Vec<orbit_ipc::ServiceInfo> = connections
+                        .iter()
+                        .filter(|c| c.state == Some(orbit_process::TcpState::Listen))
+                        .filter_map(|c| {
+                            pid_names.get(&c.pid).map(|name| orbit_ipc::ServiceInfo {
+                                pid: c.pid,
+                                process_name: name.to_string(),
+                                protocol: c.protocol.as_str().to_string(),
+                                local_addr: c.local_addr.to_string(),
+                                local_port: c.local_port,
+                            })
+                        })
+                        .collect();
+                    bus.emit("workspace.services", None, workspace, Some(format!("{} service(s)", services.len())));
+                    Response::new(ResponseBody::Services { services })
+                }
+                (Err(e), _) | (_, Err(e)) => Response::error(format!("cannot discover services: {e}")),
+            }
+        }
         RequestBody::Events { limit, workspace } => {
             // GEN 8 correlation (ADR-013), extended: same pid-set cross-
             // reference `ProcessList`/`NetConnections` use for currently-
