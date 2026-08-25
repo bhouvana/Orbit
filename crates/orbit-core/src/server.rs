@@ -62,14 +62,14 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
             orbit_etw::ProcessEventKind::Exited => "etw.process_exited",
             orbit_etw::ProcessEventKind::AlreadyRunning => "etw.process_seen",
         };
-        process_bus.emit(operation, None, Some(format!("pid={} ppid={} {}", ev.pid, ev.ppid, ev.image_file_name.as_deref().unwrap_or("?"))));
+        process_bus.emit(operation, Some(ev.pid), None, Some(format!("pid={} ppid={} {}", ev.pid, ev.ppid, ev.image_file_name.as_deref().unwrap_or("?"))));
     }) {
         Ok(trace) => {
-            bus.emit("etw.process_started_tracing", None, None);
+            bus.emit("etw.process_started_tracing", None, None, None);
             (Some(trace), true)
         }
         Err(e) => {
-            bus.emit("etw.process_unavailable", None, Some(e));
+            bus.emit("etw.process_unavailable", None, None, Some(e));
             (None, false)
         }
     };
@@ -87,14 +87,14 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
                 ("etw.file_other", format!("pid={} opcode={opcode} {}", ev.pid, ev.file_name.as_deref().unwrap_or("?")))
             }
         };
-        file_bus.emit(operation, None, Some(detail));
+        file_bus.emit(operation, Some(ev.pid), None, Some(detail));
     }) {
         Ok(trace) => {
-            bus.emit("etw.file_started_tracing", None, None);
+            bus.emit("etw.file_started_tracing", None, None, None);
             (Some(trace), true)
         }
         Err(e) => {
-            bus.emit("etw.file_unavailable", None, Some(e));
+            bus.emit("etw.file_unavailable", None, None, Some(e));
             (None, false)
         }
     };
@@ -126,14 +126,14 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
             ),
             orbit_etw::NetworkEventKind::Other(opcode) => ("etw.net_other", format!("pid={} opcode={opcode}", ev.pid)),
         };
-        network_bus.emit(operation, None, Some(detail));
+        network_bus.emit(operation, Some(ev.pid), None, Some(detail));
     }) {
         Ok(trace) => {
-            bus.emit("etw.net_started_tracing", None, None);
+            bus.emit("etw.net_started_tracing", None, None, None);
             (Some(trace), true)
         }
         Err(e) => {
-            bus.emit("etw.net_unavailable", None, Some(e));
+            bus.emit("etw.net_unavailable", None, None, Some(e));
             (None, false)
         }
     };
@@ -172,18 +172,18 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
     let bus = &state.bus;
     match body {
         RequestBody::Ping => {
-            bus.emit("ipc.ping", None, None);
+            bus.emit("ipc.ping", None, None, None);
             Response::new(ResponseBody::Pong { pid: state.pid, version: VERSION.to_string() })
         }
         RequestBody::WorkspaceId { path } => match Workspace::identify(Path::new(&path)) {
             Ok(ws) => {
-                bus.emit("ipc.workspace_id", Some(ws.id()), None);
+                bus.emit("ipc.workspace_id", None, Some(ws.id()), None);
                 Response::new(ResponseBody::WorkspaceId { id: ws.id(), root: ws.root.display().to_string() })
             }
             Err(e) => Response::error(format!("cannot identify workspace at '{path}': {e}")),
         },
         RequestBody::Status => {
-            bus.emit("ipc.status", None, None);
+            bus.emit("ipc.status", None, None, None);
             Response::new(ResponseBody::Status {
                 pid: state.pid,
                 uptime_secs: state.started.elapsed().as_secs(),
@@ -197,7 +197,7 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
         RequestBody::WorkspaceDiscover { path } => match orbit_workspace::discover(Path::new(&path)) {
             Ok(graph) => {
                 let root = graph.root.display().to_string();
-                bus.emit("workspace.discover", Some(root.clone()), Some(format!("{} component(s)", graph.components.len())));
+                bus.emit("workspace.discover", None, Some(root.clone()), Some(format!("{} component(s)", graph.components.len())));
                 Response::new(ResponseBody::WorkspaceGraph {
                     root,
                     components: graph
@@ -219,7 +219,7 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                     Some(path) => graph.for_workspace(Path::new(path)),
                     None => graph.processes.iter().collect(),
                 };
-                bus.emit("process.snapshot", workspace, Some(format!("{} process(es)", procs.len())));
+                bus.emit("process.snapshot", None, workspace, Some(format!("{} process(es)", procs.len())));
                 Response::new(ResponseBody::ProcessList {
                     processes: procs
                         .into_iter()
@@ -252,7 +252,7 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                 });
                 let filtered: Vec<&orbit_process::Connection> =
                     connections.iter().filter(|c| pids.as_ref().is_none_or(|pids| pids.contains(&c.pid))).collect();
-                bus.emit("net.connections", workspace, Some(format!("{} connection(s)", filtered.len())));
+                bus.emit("net.connections", None, workspace, Some(format!("{} connection(s)", filtered.len())));
                 Response::new(ResponseBody::NetConnections {
                     connections: filtered
                         .into_iter()
@@ -270,12 +270,29 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             }
             Err(e) => Response::error(format!("cannot snapshot connections: {e}")),
         },
-        RequestBody::Events { limit } => {
-            let events = bus.recent(limit).into_iter().map(to_event_info).collect();
+        RequestBody::Events { limit, workspace } => {
+            // GEN 8 correlation (ADR-013): same pid-set cross-reference
+            // `ProcessList`/`NetConnections` already use, applied to the
+            // event stream. `pid` is the join key `Event` gained this
+            // generation specifically so this doesn't need string-parsing
+            // `detail`. An event with no `pid` (e.g. `ipc.ping`) is about
+            // Core itself, not a workspace's process — excluded when a
+            // filter is active, same as it would be from a process list.
+            let pids: Option<std::collections::HashSet<u32>> = workspace.as_deref().map(|path| {
+                orbit_process::snapshot()
+                    .map(|graph| graph.for_workspace(Path::new(path)).iter().map(|p| p.pid).collect())
+                    .unwrap_or_default()
+            });
+            let events = bus
+                .recent(limit)
+                .into_iter()
+                .filter(|e| pids.as_ref().is_none_or(|pids| e.pid.is_some_and(|pid| pids.contains(&pid))))
+                .map(|e| to_event_info(e, workspace.as_deref()))
+                .collect();
             let stats = bus.stats();
             // Recorded *after* reading, so this query never sees the event
             // it itself generates — a later query sees it instead.
-            bus.emit("ipc.events", None, Some(format!("limit={limit}")));
+            bus.emit("ipc.events", None, None, Some(format!("limit={limit}")));
             Response::new(ResponseBody::Events {
                 events,
                 stats: orbit_ipc::BusStatsInfo {
@@ -289,7 +306,57 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
     }
 }
 
-fn to_event_info(e: orbit_events::Event) -> orbit_ipc::EventInfo {
+/// `matched_workspace` is the path a workspace-filtered `Events` query
+/// matched this event against (GEN 8) — stamped onto the wire row so
+/// `orbit events <limit> <path>` actually shows something in the `ws=`
+/// column instead of `-`, without mutating the stored `Event` (the bus
+/// itself has no notion of "this event belongs to this workspace," only
+/// the query does). `None` (no filter, or an event whose own `workspace`
+/// a producer already set — `workspace.discover` etc., GEN 4) leaves
+/// `e.workspace` as recorded.
+fn to_event_info(e: orbit_events::Event, matched_workspace: Option<&str>) -> orbit_ipc::EventInfo {
     let timestamp_ms = e.timestamp.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    orbit_ipc::EventInfo { id: e.id, timestamp_ms, operation: e.operation, workspace: e.workspace, detail: e.detail }
+    let workspace = e.workspace.or_else(|| matched_workspace.map(str::to_string));
+    orbit_ipc::EventInfo { id: e.id, timestamp_ms, operation: e.operation, pid: e.pid, workspace, detail: e.detail }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw_event(pid: Option<u32>, workspace: Option<&str>) -> orbit_events::Event {
+        orbit_events::Event {
+            id: 0,
+            timestamp: std::time::SystemTime::now(),
+            operation: "etw.process_started".to_string(),
+            pid,
+            workspace: workspace.map(str::to_string),
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn to_event_info_stamps_the_matched_workspace_onto_a_pid_only_event() {
+        // The real GEN 8 case: an ETW-sourced event has a pid but no
+        // workspace of its own (nothing sets one at emit time) — a
+        // workspace-filtered query's match should show up on the wire.
+        let info = to_event_info(raw_event(Some(4242), None), Some(r"C:\some\workspace"));
+        assert_eq!(info.pid, Some(4242));
+        assert_eq!(info.workspace.as_deref(), Some(r"C:\some\workspace"));
+    }
+
+    #[test]
+    fn to_event_info_never_overwrites_a_workspace_a_producer_already_set() {
+        // e.g. `workspace.discover` already stamps the discovered root
+        // directly (GEN 4) — an unrelated query-time match must not clobber
+        // that with a different path.
+        let info = to_event_info(raw_event(None, Some(r"C:\real\root")), Some(r"C:\query\path"));
+        assert_eq!(info.workspace.as_deref(), Some(r"C:\real\root"));
+    }
+
+    #[test]
+    fn to_event_info_leaves_workspace_none_when_neither_source_has_one() {
+        let info = to_event_info(raw_event(None, None), None);
+        assert_eq!(info.workspace, None);
+    }
 }
