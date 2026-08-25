@@ -183,7 +183,7 @@ fn events_reports_recorded_ipc_activity() {
     start_server(name.clone());
 
     let _ = roundtrip(&name, Request::new(RequestBody::Ping));
-    let resp = roundtrip(&name, Request::new(RequestBody::Events { limit: 10 }));
+    let resp = roundtrip(&name, Request::new(RequestBody::Events { limit: 10, workspace: None }));
 
     match resp.body {
         ResponseBody::Events { events, stats } => {
@@ -199,14 +199,14 @@ fn an_events_query_does_not_observe_its_own_event() {
     let name = unique_pipe_name("events-self");
     start_server(name.clone());
 
-    let first = roundtrip(&name, Request::new(RequestBody::Events { limit: 10 }));
+    let first = roundtrip(&name, Request::new(RequestBody::Events { limit: 10, workspace: None }));
     let first_events = match first.body {
         ResponseBody::Events { events, .. } => events,
         other => panic!("expected Events, got {other:?}"),
     };
     assert!(!first_events.iter().any(|e| e.operation == "ipc.events"), "a query must not see the event it itself generates");
 
-    let second = roundtrip(&name, Request::new(RequestBody::Events { limit: 10 }));
+    let second = roundtrip(&name, Request::new(RequestBody::Events { limit: 10, workspace: None }));
     match second.body {
         ResponseBody::Events { events, .. } => {
             assert!(events.iter().any(|e| e.operation == "ipc.events"), "a later query must see the earlier query's recorded event");
@@ -235,7 +235,7 @@ fn etw_traces_unavailable_without_elevation_are_reported_not_a_crash() {
         other => panic!("expected Status, got {other:?}"),
     }
 
-    let events_resp = roundtrip(&name, Request::new(RequestBody::Events { limit: 50 }));
+    let events_resp = roundtrip(&name, Request::new(RequestBody::Events { limit: 50, workspace: None }));
     match events_resp.body {
         ResponseBody::Events { events, .. } => {
             assert!(events.iter().any(|e| e.operation == "etw.process_unavailable"), "an unelevated Core must record why the process trace didn't start, not stay silent");
@@ -279,6 +279,28 @@ fn net_connections_filtered_by_a_bogus_workspace_path_is_an_empty_list_not_an_er
     match resp.body {
         ResponseBody::NetConnections { connections } => assert!(connections.is_empty()),
         other => panic!("expected an empty NetConnections, got {other:?}"),
+    }
+}
+
+#[test]
+fn events_filtered_by_a_bogus_workspace_path_is_an_empty_list_not_an_error() {
+    // GEN 8 correlation (ADR-013): same shape as the ProcessList/
+    // NetConnections bogus-workspace tests above, applied to Events. A
+    // bogus path matches no process, so its pid set is empty — every
+    // event, including pid-less ones like the `ipc.ping` just recorded,
+    // must be filtered out, not error.
+    let name = unique_pipe_name("events-bogus");
+    start_server(name.clone());
+    let _ = roundtrip(&name, Request::new(RequestBody::Ping));
+
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::Events { limit: 50, workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()) }),
+    );
+
+    match resp.body {
+        ResponseBody::Events { events, .. } => assert!(events.is_empty()),
+        other => panic!("expected an empty Events, got {other:?}"),
     }
 }
 
