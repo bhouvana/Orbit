@@ -12,8 +12,9 @@ This file is the full project constitution for Orbit. It is loaded at the start 
 
 - **GEN 0 — complete.** Research and Windows lab. See [`docs/gen0-lab-status.md`](docs/gen0-lab-status.md), [`docs/windows-mechanisms.md`](docs/windows-mechanisms.md), [`docs/threat-model.md`](docs/threat-model.md), [`docs/repo-structure.md`](docs/repo-structure.md), [`PLAN-GEN0.md`](PLAN-GEN0.md).
 - **GEN 1 — complete.** Orbit Core: workspace identity, config, IPC foundation (`orbit-ipc`, `orbit-core`, `orbit-cli`). See [ADR-001](docs/adr/001-orbit-core-architecture.md), [ADR-002](docs/adr/002-ipc-protocol.md).
-- **GEN 2 — complete.** Workspace discovery: `orbit-workspace` crate detects Git/Node/Rust/Python/Go/Java/.NET/C++/Docker/WSL from root-level markers and assembles the initial (flat, node-only) Workspace Graph; `orbit discover <path>` exposes it over IPC. See [ADR-003](docs/adr/003-workspace-graph-model.md), [PLAN-GEN2.md](PLAN-GEN2.md). `cargo test --workspace` — 22 tests passing.
-- **GEN 3 — not started.** Next: process graph (process discovery, parent/child relationships, lifecycle, resource accounting, workspace association).
+- **GEN 2 — complete.** Workspace discovery: `orbit-workspace` crate detects Git/Node/Rust/Python/Go/Java/.NET/C++/Docker/WSL from root-level markers and assembles the initial (flat, node-only) Workspace Graph; `orbit discover <path>` exposes it over IPC. See [ADR-003](docs/adr/003-workspace-graph-model.md), [PLAN-GEN2.md](PLAN-GEN2.md).
+- **GEN 3 — complete.** Process graph: `orbit-process` crate (Win32 Toolhelp snapshot + best-effort per-process enrichment via the official `windows` crate) gives pid/ppid/name/thread-count/working-set/image-path, parent/child queries, and path-containment workspace association; `orbit ps [workspace-path]` exposes it over IPC. See [ADR-004](docs/adr/004-process-graph-model.md), [PLAN-GEN3.md](PLAN-GEN3.md). `cargo test --workspace` — 30 tests passing.
+- **GEN 4 — not started.** Next: event system (event schema, event bus, buffering, correlation IDs, loss detection, persistence boundaries).
 - Full decision log: [`docs/adr/README.md`](docs/adr/README.md).
 - Dev machine has Rust + Git; no VS/MSVC/WDK/WinDbg (not needed until GEN 6 — see `docs/gen0-lab-status.md`).
 

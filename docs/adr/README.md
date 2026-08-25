@@ -7,7 +7,7 @@ Format: [`000-template.md`](000-template.md). An ADR is written **after** the de
 | 001 | [Orbit Core architecture](001-orbit-core-architecture.md) | GEN 1 | accepted |
 | 002 | [IPC protocol (CLI ↔ Core)](002-ipc-protocol.md) | GEN 1 | accepted |
 | 003 | [Workspace Graph model](003-workspace-graph-model.md) | GEN 2 | accepted |
-| 004 | Process graph model | GEN 3 | not written |
+| 004 | [Process graph model](004-process-graph-model.md) | GEN 3 | accepted |
 | 005 | Event schema and bus | GEN 4 | not written |
 | 006 | ETW integration | GEN 5 | not written — depends on `../windows-mechanisms.md` §1 |
 | 007 | Filesystem instrumentation (ETW vs. minifilter vs. hybrid) | GEN 6 | not written — depends on `../windows-mechanisms.md` §2 measurement plan |
