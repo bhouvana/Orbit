@@ -5,7 +5,8 @@ This documents the target layout as generations land. **Only what's needed right
 ```
 Orbit/
 ├── README.md                    GEN 0 (exists)
-├── PLAN-GEN0.md                 GEN 0 (exists)
+├── plans/
+│   └── PLAN-GENn.md              one per generation's checklist (GEN 0 exists)
 ├── .gitignore                   GEN 0 (exists)
 ├── docs/
 │   ├── gen0-lab-status.md       GEN 0 (exists)

@@ -32,7 +32,7 @@ No Orbit code existed yet, by design. GEN 0 was research and environment inspect
 - [`docs/threat-model.md`](docs/threat-model.md) — initial threat model for the trust boundaries this architecture will introduce.
 - [`docs/repo-structure.md`](docs/repo-structure.md) — target repository layout, and which generation creates each part.
 - [`docs/adr/`](docs/adr/) — architecture decision record index and backlog.
-- [`PLAN-GEN0.md`](PLAN-GEN0.md) — this generation's checklist and handoff to GEN 1.
+- [`plans/PLAN-GEN0.md`](plans/PLAN-GEN0.md) — this generation's checklist and handoff to GEN 1.
 
 ## Kernel component policy
 

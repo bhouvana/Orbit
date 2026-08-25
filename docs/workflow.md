@@ -31,7 +31,7 @@ State the smallest slice that's actually useful for this generation, and say wha
 
 ## 6. Plan
 
-For anything more than a trivial change: write or update a short plan (a `PLAN-GENn.md` at the repo root, following the pattern in `PLAN-GEN0.md`) listing the files that will be touched and the exit criteria. Keep it a checklist, not a design essay — the design reasoning belongs in the ADR once it's built.
+For anything more than a trivial change: write or update a short plan (a `plans/PLAN-GENn.md`, following the pattern in `plans/PLAN-GEN0.md`) listing the files that will be touched and the exit criteria. Keep it a checklist, not a design essay — the design reasoning belongs in the ADR once it's built.
 
 ## 7. Build
 
