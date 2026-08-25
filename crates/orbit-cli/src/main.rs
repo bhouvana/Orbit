@@ -23,14 +23,19 @@ fn main() {
         },
         Some("ps") => send(RequestBody::ProcessList { workspace: args.next() }),
         Some("net") => send(RequestBody::NetConnections { workspace: args.next() }),
+        Some("env") => match args.next() {
+            Some(path) => send(RequestBody::Environment { path }),
+            None => Err("usage: orbit env <path>".to_string()),
+        },
+        Some("services") => send(RequestBody::Services { workspace: args.next() }),
         Some("events") => {
             let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(20);
             send(RequestBody::Events { limit, workspace: args.next() })
         }
         Some(other) => Err(format!(
-            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | events [limit] [workspace-path]"
+            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | env <path> | services [workspace-path] | events [limit] [workspace-path]"
         )),
-        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|events [limit] [workspace-path]>".to_string()),
+        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|env <path>|services [workspace-path]|events [limit] [workspace-path]>".to_string()),
     };
 
     if let Err(message) = result {
@@ -107,6 +112,29 @@ fn print(body: ResponseBody) {
                     _ => "-".to_string(),
                 };
                 println!("{:<5} {:<8} {:<21} {:<21} {:<12}", c.protocol, c.pid, local, remote, c.state.as_deref().unwrap_or("-"));
+            }
+        }
+        ResponseBody::Environment { root, statuses } => {
+            println!("environment for: {root}");
+            if statuses.is_empty() {
+                println!("  (no recognized components)");
+            }
+            for s in statuses {
+                let declared = s.declared.as_deref().unwrap_or("-");
+                let actual = s.actual.as_deref().unwrap_or("not found on PATH");
+                let verdict = match s.matches {
+                    Some(true) => "match",
+                    Some(false) => "mismatch",
+                    None => "unknown",
+                };
+                let pm = s.package_manager.map(|pm| format!(" pm={pm}")).unwrap_or_default();
+                println!("  {:<8} declared={:<12} actual={:<40} {}{}", s.kind, declared, actual, verdict, pm);
+            }
+        }
+        ResponseBody::Services { services } => {
+            println!("{:<8} {:<24} {:<5} {}", "PID", "PROCESS", "PROTO", "LISTENING ON");
+            for s in services {
+                println!("{:<8} {:<24} {:<5} {}:{}", s.pid, s.process_name, s.protocol, s.local_addr, s.local_port);
             }
         }
         ResponseBody::Events { events, stats } => {
