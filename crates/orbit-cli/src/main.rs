@@ -21,8 +21,11 @@ fn main() {
             Some(path) => send(RequestBody::WorkspaceDiscover { path }),
             None => Err("usage: orbit discover <path>".to_string()),
         },
-        Some(other) => Err(format!("unknown command '{other}'. Try: ping | status | workspace <path> | discover <path>")),
-        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>>".to_string()),
+        Some("ps") => send(RequestBody::ProcessList { workspace: args.next() }),
+        Some(other) => {
+            Err(format!("unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path]"))
+        }
+        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]>".to_string()),
     };
 
     if let Err(message) = result {
@@ -66,6 +69,21 @@ fn print(body: ResponseBody) {
                     Some(d) => println!("  {:<8} {} ({d})", c.kind, c.evidence),
                     None => println!("  {:<8} {}", c.kind, c.evidence),
                 }
+            }
+        }
+        ResponseBody::ProcessList { processes } => {
+            println!("{:<8} {:<8} {:<7} {:<24} {:>10}  PATH", "PID", "PPID", "THREADS", "NAME", "RSS");
+            for p in processes {
+                let rss = p.working_set_bytes.map(|b| format!("{}K", b / 1024)).unwrap_or_else(|| "?".to_string());
+                println!(
+                    "{:<8} {:<8} {:<7} {:<24} {:>10}  {}",
+                    p.pid,
+                    p.ppid,
+                    p.thread_count,
+                    p.name,
+                    rss,
+                    p.image_path.as_deref().unwrap_or("?")
+                );
             }
         }
         ResponseBody::Error { message } => {
