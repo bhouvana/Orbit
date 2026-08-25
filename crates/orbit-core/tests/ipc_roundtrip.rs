@@ -216,6 +216,30 @@ fn an_events_query_does_not_observe_its_own_event() {
 }
 
 #[test]
+fn etw_unavailable_without_elevation_is_reported_not_a_crash() {
+    let name = unique_pipe_name("etw-status");
+    start_server(name.clone());
+
+    let resp = roundtrip(&name, Request::new(RequestBody::Status));
+    match resp.body {
+        // This test suite runs unelevated (see docs/threat-model.md,
+        // ADR-006) — asserting the real, observed value, not a hoped-for
+        // one. If this suite ever runs elevated, this assertion failing is
+        // itself the useful signal that the environment changed.
+        ResponseBody::Status { etw_active, .. } => assert!(!etw_active, "etw_active should be false without elevation"),
+        other => panic!("expected Status, got {other:?}"),
+    }
+
+    let events_resp = roundtrip(&name, Request::new(RequestBody::Events { limit: 50 }));
+    match events_resp.body {
+        ResponseBody::Events { events, .. } => {
+            assert!(events.iter().any(|e| e.operation == "etw.unavailable"), "an unelevated Core must record why ETW didn't start, not stay silent");
+        }
+        other => panic!("expected Events, got {other:?}"),
+    }
+}
+
+#[test]
 fn unsupported_protocol_version_gets_an_error_response() {
     let name = unique_pipe_name("badversion");
     start_server(name.clone());
