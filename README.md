@@ -4,9 +4,9 @@ A system-level developer workspace platform for Windows.
 
 Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
 
-## Status: GEN 3 — Process Graph
+## Status: GEN 4 — Event System
 
-GEN 0 (research, no code), GEN 1 (Orbit Core: workspace identity, config, IPC foundation), and GEN 2 (workspace discovery: Git/Node/Rust/Python/Go/Java/.NET/C++/Docker/WSL detection, initial Workspace Graph) are complete — see below. GEN 3 added the process graph: process discovery, parent/child relationships, best-effort resource accounting, and workspace association via the real Win32 process APIs.
+GEN 0 (research, no code), GEN 1 (Orbit Core: workspace identity, config, IPC foundation), GEN 2 (workspace discovery), and GEN 3 (process graph) are complete — see below. GEN 4 added the event system: a bounded, loss-visible event bus that Core's own request handling now emits into, and an `orbit events` command to read it back.
 
 ```
 cargo build --workspace
@@ -18,9 +18,10 @@ cargo test --workspace
 ./target/debug/orbit.exe discover .  # git (branch), rust, node, ... — whatever this dir contains
 ./target/debug/orbit.exe ps          # every process visible to this session
 ./target/debug/orbit.exe ps <path>   # processes whose executable lives under <path>
+./target/debug/orbit.exe events      # what Core has done recently, with a received/dropped/buffered summary
 ```
 
-Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph), `crates/orbit-process` (process discovery + graph). See [ADR-001](docs/adr/001-orbit-core-architecture.md), [ADR-002](docs/adr/002-ipc-protocol.md), [ADR-003](docs/adr/003-workspace-graph-model.md), and [ADR-004](docs/adr/004-process-graph-model.md) for what was actually built and why.
+Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph), `crates/orbit-process` (process discovery + graph), `crates/orbit-events` (event bus). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-005](docs/adr/005-event-schema-and-bus.md) and [ADR-011](docs/adr/011-telemetry-retention-policy.md) for what was actually built and why.
 
 ### GEN 0 — Research and Windows Lab
 
