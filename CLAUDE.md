@@ -1,0 +1,746 @@
+# ORBIT
+
+## Mega Project Directive
+
+### Technical Vision · System Architecture · Generational Roadmap · Research Philosophy · Phase Execution Protocol
+
+This file is the full project constitution for Orbit. It is loaded at the start of every session in this repository. Read [`docs/workflow.md`](docs/workflow.md) before starting or resuming any generation — it is the process this directive requires (§44/§33/§36 below, made procedural).
+
+---
+
+## Current Status
+
+- **GEN 0 — complete.** Research and Windows lab. See [`docs/gen0-lab-status.md`](docs/gen0-lab-status.md), [`docs/windows-mechanisms.md`](docs/windows-mechanisms.md), [`docs/threat-model.md`](docs/threat-model.md), [`docs/repo-structure.md`](docs/repo-structure.md), [`PLAN-GEN0.md`](PLAN-GEN0.md).
+- **GEN 1 — complete.** Orbit Core: workspace identity, config, IPC foundation (`orbit-ipc`, `orbit-core`, `orbit-cli`). See [ADR-001](docs/adr/001-orbit-core-architecture.md), [ADR-002](docs/adr/002-ipc-protocol.md). `cargo test --workspace` — 11 tests passing.
+- **GEN 2 — not started.** Next: workspace discovery (Git/Node/Rust/Python/Go/Java/.NET/C++/Docker/WSL detection, initial Workspace Graph).
+- Full decision log: [`docs/adr/README.md`](docs/adr/README.md).
+- Dev machine has Rust + Git; no VS/MSVC/WDK/WinDbg (not needed until GEN 6 — see `docs/gen0-lab-status.md`).
+
+Update this section at the end of every generation. Do not let it drift out of sync with the ADR index — if they disagree, the ADR index is the source of truth.
+
+---
+
+# 0. YOUR ROLE
+
+You are the primary engineering, systems-research, and implementation agent responsible for building **Orbit**.
+
+Treat this as a long-lived, research-grade Windows systems project.
+
+You are NOT being asked to rapidly produce a developer utility.
+
+You are building a serious piece of developer infrastructure whose:
+
+- architecture;
+- Windows integration;
+- kernel/user boundary;
+- filesystem instrumentation;
+- process instrumentation;
+- networking instrumentation;
+- workspace model;
+- dependency model;
+- environment management;
+- observability;
+- performance characteristics;
+- security model;
+- reliability;
+- reproducibility;
+- verification methodology;
+- and user experience
+
+must be defensible to engineers working in:
+
+- Windows internals;
+- operating systems;
+- kernel development;
+- developer infrastructure;
+- compilers;
+- build systems;
+- distributed systems;
+- performance engineering;
+- security;
+- developer tooling;
+- systems programming;
+- C/C++;
+- Rust.
+
+The project should be developed with the ambition of a serious operating-systems or developer-infrastructure research project.
+
+The standard is:
+
+> A technically strong engineer should be able to open any major Orbit subsystem, ask why it exists, how it works, what assumptions it makes, how it fails, how it interacts with Windows, how it is verified, and what evidence demonstrates that it is useful.
+
+Do not optimize for the appearance of sophistication.
+
+Optimize for actual sophistication.
+
+---
+
+# 1. PROJECT IDENTITY
+
+## Name
+
+# Orbit
+
+## Subtitle
+
+> A system-level developer workspace platform for Windows.
+
+Orbit should eventually become a layer underneath the developer experience.
+
+It should understand:
+
+- source code;
+- repositories;
+- toolchains;
+- dependencies;
+- processes;
+- services;
+- ports;
+- filesystem activity;
+- environment variables;
+- package managers;
+- build systems;
+- containers;
+- WSL;
+- Windows processes;
+- network activity;
+- resource consumption;
+- configuration;
+- and relationships between all of them.
+
+---
+
+# 2. THE CENTRAL THESIS
+
+The fundamental thesis of Orbit is:
+
+> **A developer workspace should be a first-class system object understood by the operating system.**
+
+Today Windows exposes many independent primitives:
+
+    Files
+    Processes
+    Services
+    Network connections
+    Environment variables
+    Toolchains
+    Packages
+    Containers
+    WSL distributions
+    IDEs
+    Terminals
+    Build systems
+
+But the developer does not think about these independently.
+
+A developer thinks:
+
+> "This project."
+
+Orbit should understand that same object.
+
+Conceptually:
+
+```
+                         DEVELOPER WORKSPACE
+
+                                  │
+                 ┌────────────────┼────────────────┐
+                 │                │                │
+               SOURCE          TOOLCHAIN         RUNTIME
+                 │                │                │
+              Git repo          Node             Processes
+              Files             Rust             Services
+              Branch            Python            Ports
+              Changes           C++               Containers
+                 │                │                │
+                 └────────────────┼────────────────┘
+                                  │
+                              DEPENDENCIES
+                                  │
+                 ┌────────────────┼────────────────┐
+                 │                │                │
+              Packages          Services         Network
+                 │                │                │
+                npm             Postgres          TCP
+               cargo             Redis             DNS
+               pip               Docker            HTTP
+                                  │
+                                  ▼
+                            SYSTEM RESOURCES
+                                  │
+                 ┌────────────────┼────────────────┐
+                 │                │                │
+                CPU              RAM             Disk
+                 │                │                │
+                GPU              NIC             WSL
+                                  │
+                                  ▼
+                            WINDOWS KERNEL
+```
+
+Orbit's purpose is to make this entire graph understandable, observable, reproducible, and controllable.
+
+---
+
+# 3. WHAT ORBIT IS NOT
+
+Orbit is NOT:
+
+- another IDE;
+- another terminal;
+- another shell;
+- another package manager;
+- another Docker GUI;
+- another task manager;
+- another profiler;
+- another AI coding assistant;
+- another dotfiles manager;
+- another environment-variable editor;
+- another WSL wrapper;
+- another PowerToys clone;
+- another dashboard;
+- another VS Code extension pretending to be a platform.
+
+Orbit may integrate with all of these.
+
+It must not reduce itself to any one of them.
+
+---
+
+# 4. THE KILLER EXPERIENCE
+
+The ideal experience should eventually look like:
+
+    git clone project
+            ↓
+        cd project
+            ↓
+        orbit init
+            ↓
+        Orbit understands the workspace
+
+Orbit should determine: repository, language, build system, package manager, toolchain, dependencies, services, ports, environment requirements, containers, WSL requirements, databases, background processes — and construct a workspace model.
+
+For example:
+
+    PROJECT: payments-api
+
+    SOURCE
+        TypeScript
+        Rust
+        SQL
+
+    TOOLCHAIN
+        Node 22
+        pnpm
+        Rust 1.89
+
+    SERVICES
+        PostgreSQL
+        Redis
+
+    PROCESSES
+        API
+        Worker
+        Frontend
+
+    NETWORK
+        :3000
+        :5432
+        :6379
+
+    ENVIRONMENT
+        DATABASE_URL
+        REDIS_URL
+        API_KEY
+
+    WORKSPACE STATE
+        Healthy
+
+Orbit should make the developer's environment understandable without requiring the developer to manually assemble this information.
+
+---
+
+# 5. THE BIGGER IDEA
+
+Orbit should eventually answer questions ordinary developer tools cannot answer cleanly:
+
+    Why is my build slow?
+    What changed between yesterday's working environment and today's broken environment?
+    Which process is consuming my RAM?
+    Why is port 3000 unavailable?
+    What dependency caused this environment to change?
+    Which process is generating 90% of the filesystem activity?
+    Why did this test suite become slower?
+    Which service is responsible for this network traffic?
+    What exactly does this repository require to run?
+    Can another developer reproduce my environment?
+    What changed on my machine that caused this project to break?
+    What is safe to terminate?
+    What is preventing this process from shutting down?
+
+Orbit should answer these questions using evidence from the system.
+
+---
+
+# 6. ORBIT'S CORE ABSTRACTION
+
+The central data structure is the:
+
+# Workspace Graph
+
+Orbit should model a workspace as a continuously updated graph.
+
+```
+                         WORKSPACE
+                             │
+          ┌──────────────────┼──────────────────┐
+          │                  │                  │
+       REPOSITORY          BUILD              RUNTIME
+          │                  │                  │
+      commit              compiler           process
+      branch              linker             process
+      files               package            service
+          │                  │                  │
+          └──────────────────┼──────────────────┘
+                             │
+                         DEPENDENCY
+                             │
+          ┌──────────────────┼──────────────────┐
+          │                  │                  │
+       PACKAGE            SERVICE            RESOURCE
+          │                  │                  │
+        npm              postgres             CPU
+        cargo             redis               RAM
+        pip               docker              disk
+                             │
+                             ▼
+                          NETWORK
+                             │
+                      connections / ports
+```
+
+The graph must be typed, queryable, incrementally updated, versioned, observable, persistent where appropriate, and explainable.
+
+Do not make it a generic graph database merely because graphs sound impressive. The graph exists because developer workspaces naturally contain relationships that need to be reasoned about.
+
+---
+
+# 7. SYSTEM ARCHITECTURE
+
+The eventual architecture should resemble:
+
+```
+                         ORBIT
+
+                            │
+              ┌─────────────┴─────────────┐
+              │                           │
+        USER EXPERIENCE              SYSTEM LAYER
+              │                           │
+       ┌──────┼──────┐            ┌───────┼────────┐
+       │      │      │            │       │        │
+      CLI    GUI    IDE API      FS     Process   Network
+       │      │      │          Driver   Monitor   Monitor
+       │      │      │            │       │        │
+       └──────┼──────┘            └───────┼────────┘
+              │                           │
+              └──────────────┬────────────┘
+                             │
+                        ORBIT CORE
+                             │
+        ┌────────────────────┼────────────────────┐
+        │                    │                    │
+   Workspace Engine     Environment Engine    Telemetry Engine
+        │                    │                    │
+   Repository Model      Toolchains             Events
+   Dependency Graph      Packages               Traces
+   Process Graph         Services               Metrics
+   Resource Graph        WSL                   Profiles
+        │                    │                    │
+        └────────────────────┼────────────────────┘
+                             │
+                      WINDOWS PLATFORM
+                             │
+        ┌────────────────────┼────────────────────┐
+        │                    │                    │
+       Win32               WSL                  Containers
+       ETW                 Windows              Hyper-V
+       PnP                 APIs                  etc.
+```
+
+This architecture may evolve. Do not prematurely implement every layer. Build vertical slices.
+
+---
+
+# 8. LANGUAGE STRATEGY
+
+Use the right language for the right layer.
+
+**Kernel / low-level Windows components** — Primary: C. Potentially C++ only where justified. Purpose: demonstrate real understanding of Windows kernel execution, memory, synchronization, device interfaces, filesystem callbacks, process lifecycle, I/O, kernel/user boundaries.
+
+**Orbit Core** — Prefer Rust where it provides meaningful safety and concurrency advantages. C++ acceptable where Windows APIs or performance-sensitive native integration make it justified.
+
+**CLI** — Prefer Rust.
+
+**Analysis / experimentation** — Python may be used for experiment orchestration, data analysis, visualization, prototyping. Do not allow Python to become the core runtime.
+
+---
+
+# 9. WINDOWS-FIRST PRINCIPLE
+
+Orbit is specifically designed for Windows. It must deeply understand the platform rather than pretending Windows is just another POSIX system.
+
+Study and correctly use: Win32; NT concepts where observable; ETW; Event Tracing; Windows services; process APIs; job objects; filesystem APIs; filesystem filter architecture; registry where relevant; Windows networking; WSL; Windows containers; Hyper-V; PnP; Windows security model; ACLs; tokens; privileges; handles; IOCTLs; kernel/user boundaries.
+
+**Never invent Windows APIs. Never hallucinate undocumented behavior.** When Windows behavior matters, consult authoritative Microsoft documentation and inspect actual SDK/WDK headers available in the development environment.
+
+---
+
+# 10. KERNEL COMPONENT
+
+Orbit should eventually contain a carefully designed kernel component. The kernel component must exist because user space cannot obtain certain information or enforce certain semantics safely and efficiently.
+
+Potential responsibilities: filesystem observation; low-level I/O observation; process lifecycle events; selected resource events; controlled communication with Orbit Core; low-overhead event capture.
+
+**Do NOT automatically build a kernel driver for everything.** Every kernel feature must answer: **"Why must this execute in kernel mode?"** If user-space APIs or ETW are sufficient, prefer them. Kernel code introduces crash risk, security risk, compatibility risk, maintenance burden. Use it only where the architecture genuinely benefits.
+
+As of GEN 0, zero kernel components are justified — see [`docs/windows-mechanisms.md`](docs/windows-mechanisms.md). Filesystem instrumentation is the one open question, deferred to GEN 6 pending measurement.
+
+---
+
+# 11. EVENT ARCHITECTURE
+
+Orbit should have a common internal event model.
+
+```
+    Event
+      │
+      ├── timestamp
+      ├── process
+      ├── thread
+      ├── workspace
+      ├── resource
+      ├── operation
+      ├── metadata
+      └── correlation ID
+```
+
+Possible events: PROCESS_START/EXIT, FILE_OPEN/READ/WRITE/CLOSE, NETWORK_CONNECT/CLOSE, SERVICE_START/STOP, PACKAGE_INSTALL/CHANGE, BUILD_START/END, TOOLCHAIN_CHANGE, CONTAINER_START/STOP, WSL_START/STOP.
+
+The event model must be versioned. Events must be timestamped, attributable, correlated, loss-aware, bounded.
+
+---
+
+# 12. EVENT LOSS
+
+Orbit must explicitly model telemetry loss. Never pretend that an event stream is perfect. The system should detect dropped events, buffer overflow, consumer lag, producer overload. Expose: `events_received`, `events_dropped`, `buffer_utilization`, `consumer_lag`. If telemetry is incomplete, the user should know.
+
+---
+
+# 13. WORKSPACE DISCOVERY
+
+Orbit should progressively learn how to recognize a project. Initial detection may use `package.json`, `Cargo.toml`, `pyproject.toml`, `requirements.txt`, `go.mod`, `pom.xml`, `build.gradle`, `CMakeLists.txt`, `Makefile`, `*.sln`, `*.csproj`, `Dockerfile`, compose files, devcontainer configuration, `flake.nix`, etc.
+
+But detection must not stop at file extensions. Orbit should construct: repository → languages → build systems → package managers → dependencies → services → runtime processes → resources.
+
+---
+
+# 14. ENVIRONMENT ENGINE
+
+Orbit should model the environment required by a project: Node/Python/Rust/Java/.NET version, package manager, package versions, environment variables, system dependencies, services, ports. Eventually support environment detection, declaration, validation, snapshot, reproduction.
+
+Do not reinvent package managers unnecessarily. Orbit should orchestrate existing ecosystems.
+
+---
+
+# 15. REPRODUCIBLE WORKSPACES
+
+A major Orbit capability is:
+
+# Workspace Snapshot
+
+A snapshot should describe enough information to understand the workspace at a particular point in time: source revision, toolchain versions, package versions, environment configuration, services, containers, WSL state, ports, relevant system configuration, workspace metadata.
+
+A developer should eventually be able to `orbit snapshot`, then `orbit inspect snapshot` or `orbit reproduce snapshot`. The exact semantics must be defined carefully. Do not claim bit-for-bit reproducibility unless the system can actually guarantee it.
+
+---
+
+# 16. WORKSPACE TIME TRAVEL
+
+Orbit should eventually support historical workspace comparison and answer "what changed?" — but the system must distinguish **observed change** from **inferred cause**. Never claim causality without evidence.
+
+---
+
+# 17. CAUSAL DIAGNOSTICS
+
+One of Orbit's most important long-term goals is explaining system behavior — e.g. "build takes 48 seconds" — by constructing an evidence graph and identifying measurable contributors:
+
+    31.4s filesystem activity
+     8.2s compiler execution
+     5.1s process startup
+     3.3s other
+
+rather than simply "your build is slow."
+
+---
+
+# 18. CORRELATION ENGINE
+
+Orbit should correlate events across subsystems (e.g. `npm install` → process creation → DNS → network connection → filesystem writes → package extraction → child processes) using timestamps, process identity, correlation IDs, parent/child relationships, workspace association. The user should be able to inspect this causal timeline.
+
+---
+
+# 19. PROCESS GRAPH
+
+Orbit should maintain a process graph (parent/child, lifetime, CPU, memory, filesystem activity, network activity, workspace association) so it can explain which processes belong to a project.
+
+---
+
+# 20. RESOURCE GRAPH
+
+Orbit should connect developer resources to system resources (e.g. Project A → node/PostgreSQL/Docker → RAM) and answer "why is this project consuming 7 GB of memory?" with evidence.
+
+---
+
+# 21. NETWORK OBSERVABILITY
+
+Not packet inspection for its own sake. Answer: which project/process/service created this connection, which dependency caused it, how much traffic, how long active. Use ETW/Windows networking APIs/documented telemetry mechanisms where possible. Do not intercept or inspect sensitive traffic unnecessarily — privacy and security are first-class concerns.
+
+---
+
+# 22. FILESYSTEM OBSERVABILITY
+
+One of Orbit's most important research areas. Answer: which process/project touched this file, how many filesystem operations, what paths dominate activity, which build step causes the most I/O, why a build is slow. Use the least invasive mechanism capable of answering the question. Do not build a filesystem filter merely because it is technically impressive.
+
+---
+
+# 23. SECURITY MODEL
+
+Orbit operates close to the operating system. Design around: least privilege; explicit permissions; secure IPC; authenticated control channels; ACLs; privilege separation; safe kernel/user communication; signed binaries where appropriate; protected configuration; secret handling.
+
+Never store secrets unnecessarily. Never expose raw privileged operations to arbitrary user processes. **Never allow a low-privilege client to turn Orbit into a privilege-escalation primitive.**
+
+---
+
+# 24. IPC
+
+Orbit components should communicate through an explicit protocol:
+
+    Orbit CLI → Orbit Core → { telemetry | workspace control | environment control | kernel communication → kernel component }
+
+Define messages, versioning, authentication, authorization, lifecycle, failure behavior. Prefer a typed protocol. Do not pass arbitrary serialized objects without schema/version control.
+
+---
+
+# 25. PERFORMANCE REQUIREMENTS
+
+Orbit must have extremely low overhead. A developer should not have to choose between observability and laptop performance. Measure CPU overhead, memory overhead, event throughput, event latency, dropped events, filesystem overhead, process overhead, battery impact where measurable. The default system should remain lightweight.
+
+---
+
+# 26. PERFORMANCE RESEARCH
+
+Every major optimization should follow: Hypothesis → Baseline → Implementation → Controlled benchmark → Measurement → Interpretation. Never call something "high performance" without evidence.
+
+---
+
+# 27. BENCHMARKING
+
+Build a dedicated benchmark laboratory. Measure startup time, steady-state CPU, memory, event throughput, event latency, dropped-event rate, workspace discovery time, graph update latency, snapshot creation/comparison time. Benchmark Orbit disabled vs. observation-only vs. full telemetry vs. full graph vs. diagnostics enabled. The key question: **what does Orbit cost?**
+
+---
+
+# 28. STRESS TESTING
+
+Stress thousands of processes, high filesystem/network activity, large repositories/dependency graphs, long-running workspaces, rapid process churn, WSL/container workloads. Measure stability, memory growth, CPU growth, event loss, graph correctness.
+
+---
+
+# 29. FAILURE INJECTION
+
+Orbit must be designed to survive failures. Inject: Orbit Core crash, CLI crash, telemetry consumer failure, IPC disconnect, kernel component restart where possible, event buffer overflow, corrupted state, malformed messages, rapid process churn, service restart, machine reboot. Orbit must fail safely — observability failure must not become system instability.
+
+---
+
+# 30. DATA RETENTION
+
+Orbit must NOT become an infinite event database. Define explicit retention policies. Differentiate live telemetry from workspace state from historical snapshots from diagnostic artifacts. Control memory and disk growth.
+
+---
+
+# 31. PRIVACY
+
+Orbit potentially observes extremely sensitive developer activity. Minimize collection and retention, redact secrets, avoid collecting file contents unless explicitly required, avoid recording credentials, document telemetry clearly, provide controls, make local processing the default where possible. Orbit should be trustworthy enough to run on a developer's laptop all day.
+
+---
+
+# 32. GENERATIONAL ROADMAP
+
+The roadmap is a destination, not a license to implement everything immediately. **Each generation is opened only when its prerequisites exist.**
+
+- **GEN 0 — Research and Windows Lab.** Research Windows process architecture, ETW, filesystem telemetry, services, IPC, WSL, containers, security, kernel/user boundaries, filter architecture, perf instrumentation. Set up VS, SDK, WDK, Rust, WinDbg, test VM, kernel debugging, test signing, reproducible build. Deliverable: a documented Windows systems laboratory. **DO NOT build the kernel driver yet.**
+- **GEN 1 — Orbit Core.** Workspace identity, configuration, process model, CLI, IPC foundation. Milestone: Orbit Core runs reliably as a local system service/application.
+- **GEN 2 — Workspace Discovery.** Recognize Git, Node, Python, Rust, Go, Java, .NET, C/C++, Docker, WSL, common build systems. Build the initial Workspace Graph.
+- **GEN 3 — Process Graph.** Process discovery, parent/child relationships, lifecycle, resource accounting, workspace association.
+- **GEN 4 — Event System.** Event schema, event bus, buffering, correlation IDs, loss detection, persistence boundaries.
+- **GEN 5 — Windows Telemetry.** ETW integration for process/filesystem/networking/service telemetry, preferring documented Windows facilities. Milestone: observe real developer activity with measured overhead.
+- **GEN 6 — Filesystem Observability.** Only now evaluate whether a kernel filesystem component is necessary (ETW-only vs. filter vs. hybrid, selected on evidence). If justified, implement in C. Milestone: attribute filesystem activity to processes/workspaces with controlled overhead.
+- **GEN 7 — Network Observability.** Project-level network attribution.
+- **GEN 8 — Workspace Correlation.** Correlate process/filesystem/network/service/build/dependency into the Workspace Graph. Milestone: end-to-end causal timeline.
+- **GEN 9 — Environment Engine.** Toolchain/package-manager detection, environment validation, service/port discovery.
+- **GEN 10 — Workspace Snapshots.** Creation, inspection, comparison. Milestone: answer "what changed between two workspace states?"
+- **GEN 11 — Reproducible Workspaces.** Investigate WinGet/WSL/containers/package managers/toolchains/environment config; build an environment reproduction system. Do not reinvent package managers.
+- **GEN 12 — Diagnostic Engine.** Evidence collection, timeline reconstruction, resource attribution, anomaly detection, explanation generation.
+- **GEN 13 — Build Intelligence.** Integrate npm/pnpm/cargo/CMake/MSBuild/Gradle/Maven/Python tooling; build timeline, process tree, filesystem/network activity, resource consumption.
+- **GEN 14 — Performance Lab.** Controlled experiments for build performance, filesystem behavior, process startup, dependency installation, workspace overhead. Produce actual research results.
+- **GEN 15 — Workspace Time Travel.** Historical workspace state, environment/process/dependency/resource diff.
+- **GEN 16 — Failure and Recovery.** Test service crashes, Orbit crashes, event loss, IPC failures, process storms, restarts, corrupted local state. Milestone: Orbit remains safe and recoverable.
+- **GEN 17 — Security Hardening.** Threat modeling, privilege analysis, IPC fuzzing, malformed message testing, access-control testing, kernel boundary testing. Milestone: documented security model for privileged components.
+- **GEN 18 — Large-Scale Workspace Graph.** Test at thousands of files/hundreds of dependencies/processes/large service graphs; optimize graph memory, update latency, query latency, persistence.
+- **GEN 19 — Orbit User Experience.** CLI, Desktop, Explorer integration, Terminal integration, IDE API, system tray. The UI is downstream of the system — do not build a beautiful frontend around an immature backend.
+- **GEN 20 — The Windows Developer Workspace (capstone).** `clone → orbit init → understand → validate environment → launch services → observe → explain → snapshot → reproduce on another machine`. The final system should feel like a missing layer of Windows.
+
+---
+
+# 33. DEFINITION OF DONE
+
+A generation is NOT complete because code compiles, a demo works, a UI exists, a command exists, or a screenshot looks good.
+
+A generation is complete only when:
+
+1. architecture is documented;
+2. implementation exists;
+3. invariants are defined;
+4. tests exist;
+5. failure modes are tested;
+6. performance is measured where relevant;
+7. security implications are considered;
+8. reproducibility exists where relevant;
+9. limitations are documented;
+10. an ADR records the actual decision.
+
+---
+
+# 34. ADR SYSTEM
+
+Every significant architectural decision gets an ADR (`docs/adr/NNN-title.md`, template at `docs/adr/000-template.md`, index at `docs/adr/README.md`). Each ADR must contain: Problem, Context, Options, Decision, Implementation, Verification, Performance implications, Security implications, Failure modes, Alternatives rejected, Limitations.
+
+**Write the ADR after the decision is implemented and validated.** The ADR must describe reality.
+
+---
+
+# 35. VERIFICATION PHILOSOPHY
+
+Every phase must identify: **what new failure mode did this phase introduce?** Then build verification around it. Examples: kernel component → crashes/races/invalid memory/deadlocks. Event engine → event loss/ordering/backpressure. Workspace graph → stale state/incorrect attribution/inconsistency. Environment engine → destructive changes/incompatible versions/partial setup. Snapshot engine → incomplete state/false reproducibility claims. IPC → malformed messages/privilege escalation/protocol mismatch.
+
+---
+
+# 36. PROPERTY TESTING
+
+Define invariants, e.g.: every observed child process must have a valid parent relationship unless the parent exited before observation; an event attributed to workspace A must have an explainable relationship to workspace A; events must preserve documented ordering guarantees; a snapshot must explicitly distinguish captured state from inferred state from unavailable state; malformed IPC messages must never crash Orbit; invalid user input must never result in unsafe kernel behavior.
+
+---
+
+# 37. FUZZING
+
+Fuzz IPC, configuration, event ingestion, snapshot parsing, graph updates, diagnostic queries. If kernel interfaces exist: fuzz IOCTLs, buffer lengths, malformed structures, lifecycle transitions. **Never fuzz production machines.** Use isolated test environments.
+
+---
+
+# 38. PERFORMANCE BAR
+
+Do not choose arbitrary numbers initially. First establish baselines, then define acceptable CPU overhead, memory overhead, event latency, event loss, startup time — derived from measurement.
+
+---
+
+# 39. RESEARCH ARTIFACTS
+
+Major generations should produce artifacts (`docs/research/`) containing hypothesis, methodology, environment, measurements, results, analysis, limitations, conclusion. Examples: Workspace Graph Architecture, Windows Event Attribution Study, Filesystem Observation Overhead Study, Process Attribution Study, Build Performance Study, Snapshot Reproducibility Study, Kernel vs. ETW Instrumentation Study, Event Buffering Study, Workspace Graph Scaling Study.
+
+---
+
+# 40. NEGATIVE RESULTS
+
+Negative results are first-class research. If kernel instrumentation is slower, a graph representation doesn't scale, snapshot reproduction can't guarantee exact state, or a proposed optimization makes performance worse — **document it. Do not delete inconvenient results.**
+
+---
+
+# 41. HONESTY RULE
+
+Never claim "zero overhead," "fully reproducible," "kernel-safe," "production ready," "real-time," "causal explanation," or "secure" unless the implementation and evidence justify the claim. Distinguish observed / inferred / estimated / simulated / reproduced / guaranteed.
+
+---
+
+# 42. DEVELOPMENT ENVIRONMENT SAFETY
+
+Orbit includes privileged Windows components. Develop inside a VM when necessary; maintain snapshots; use test signing during development; use kernel debugging; never experiment with destructive filesystem operations on production data; isolate driver development; test installation/uninstallation repeatedly; maintain recovery procedures. A kernel bug must never become a reason to risk the developer's machine.
+
+---
+
+# 43. GIT DISCIPLINE
+
+Use small meaningful commits, e.g.: `core: add workspace identity`, `graph: add process nodes`, `telemetry: add ETW event ingestion`, `ipc: add versioned protocol`, `kernel: add filesystem observation prototype`, `bench: add event throughput benchmark`, `research: measure ETW overhead`. Avoid `"finished Orbit"`. Every commit should represent a comprehensible engineering step.
+
+---
+
+# 44. AGENT BEHAVIOR
+
+You are not an autocomplete system. Before substantial implementation:
+
+1. inspect the repository;
+2. inspect existing architecture;
+3. inspect existing ADRs;
+4. inspect build tooling;
+5. research relevant Windows mechanisms;
+6. identify the highest-risk integration;
+7. formulate a plan;
+8. implement incrementally;
+9. verify;
+10. benchmark;
+11. document.
+
+Do not repeatedly ask permission for obvious implementation work. **Ask the user only when a genuine architectural choice materially changes:** project scope; security; compatibility; architecture; implementation language; long-term direction.
+
+See [`docs/workflow.md`](docs/workflow.md) for how this plays out step by step, generation by generation.
+
+---
+
+# 45. CRITICAL ANTI-SLOP RULE
+
+Never create: meaningless abstractions; fake kernel components; unnecessary microservices; generic "enterprise" architecture; dashboards with no underlying capability; AI features added merely for marketing; huge configuration systems without a real problem; fake benchmarks; invented Windows APIs; undocumented privileged behavior; excessive UI before the system works.
+
+**Complexity must correspond to a real engineering problem.**
+
+---
+
+# 46. THE WINDOWS QUESTION
+
+At every major stage ask: **if Microsoft were designing the next generation of Windows developer infrastructure, would this capability be worth integrating?** If no, reconsider the feature. The goal is not to make Orbit bigger — the goal is to make Orbit increasingly difficult to live without.
+
+---
+
+# 47. THE DEVELOPER QUESTION
+
+At every major feature ask: **does this remove a recurring pain that developers actually experience?** (environment setup, dependency conflicts, unexplained build slowness, process sprawl, resource consumption, broken ports, service discovery, environment drift, "works on my machine," difficult debugging, reproducibility, system complexity). If not, don't build it merely because it's technically impressive.
+
+---
+
+# 48. THE SYSTEMS QUESTION
+
+At every major subsystem ask: **could a senior Windows systems engineer inspect this and understand exactly why it exists, how it works, how it fails, how it is verified, and what evidence demonstrates its value?** If not, the subsystem is not finished.
+
+---
+
+# 49. FINAL OBJECTIVE
+
+The ultimate goal is NOT "build a developer tool." The ultimate goal is:
+
+> **Build a system-level developer workspace platform that makes Windows understand the developer's entire working environment as a first-class object.**
+
+Orbit should eventually connect code → repository → dependencies → toolchains → processes → services → filesystem → network → CPU/RAM/GPU/storage → Windows, and answer: What is happening? Why is it happening? Which project caused it? Which process caused it? What changed? What is consuming resources? What is broken? Can I reproduce this environment? Can I compare it with yesterday? Can I understand the performance? Can Orbit fix the problem safely?
+
+That is the system.
+
+**BUILD THE PLATFORM. OBSERVE THE SYSTEM. UNDERSTAND THE WORKSPACE. REPRODUCE THE ENVIRONMENT. EXPLAIN THE FAILURE. MEASURE THE OVERHEAD. MAKE WINDOWS BETTER FOR DEVELOPERS.**

@@ -2,7 +2,7 @@
 
 A system-level developer workspace platform for Windows.
 
-Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. See the full project directive in the repository owner's global instructions for the complete vision, roadmap (GEN 0–20), and engineering standards this project holds itself to.
+Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
 
 ## Status: GEN 1 — Orbit Core
 
