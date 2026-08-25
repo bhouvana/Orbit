@@ -12,7 +12,7 @@ Scope per directive: research and lab setup only. No Orbit Core, no CLI, no kern
 - [x] Produce repository structure plan — see [`docs/repo-structure.md`](docs/repo-structure.md).
 - [x] Produce ADR backlog and template — see [`docs/adr/README.md`](docs/adr/README.md) and [`docs/adr/000-template.md`](docs/adr/000-template.md).
 - [x] Initialize git, `.gitignore`, README.
-- [ ] Commit GEN 0 deliverables.
+- [x] Commit GEN 0 deliverables.
 
 ## Explicitly not done in GEN 0 (by design)
 
