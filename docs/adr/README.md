@@ -4,8 +4,8 @@ Format: [`000-template.md`](000-template.md). An ADR is written **after** the de
 
 | ADR | Title | Generation | Status |
 |---|---|---|---|
-| 001 | Orbit Core architecture | GEN 1 | not written — GEN 1 not started |
-| 002 | IPC protocol (CLI ↔ Core) | GEN 1 | not written |
+| 001 | [Orbit Core architecture](001-orbit-core-architecture.md) | GEN 1 | accepted |
+| 002 | [IPC protocol (CLI ↔ Core)](002-ipc-protocol.md) | GEN 1 | accepted |
 | 003 | Workspace Graph model | GEN 2 | not written |
 | 004 | Process graph model | GEN 3 | not written |
 | 005 | Event schema and bus | GEN 4 | not written |

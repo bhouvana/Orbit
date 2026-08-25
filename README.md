@@ -4,9 +4,24 @@ A system-level developer workspace platform for Windows.
 
 Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. See the full project directive in the repository owner's global instructions for the complete vision, roadmap (GEN 0–20), and engineering standards this project holds itself to.
 
-## Status: GEN 0 — Research and Windows Lab
+## Status: GEN 1 — Orbit Core
 
-No Orbit code exists yet, by design. GEN 0 is research and environment inspection, not implementation. See:
+GEN 0 (research, no code) is complete — see below. GEN 1 built the smallest useful core: workspace identity, config, and an IPC foundation between `orbit-core` (server) and `orbit` (CLI), all in Rust.
+
+```
+cargo build --workspace
+cargo test --workspace
+./target/debug/orbit-core.exe &      # run the server
+./target/debug/orbit.exe ping        # pong from orbit-core (pid ..., v0.1.0)
+./target/debug/orbit.exe status
+./target/debug/orbit.exe workspace .
+```
+
+Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary). See [ADR-001](docs/adr/001-orbit-core-architecture.md) and [ADR-002](docs/adr/002-ipc-protocol.md) for what was actually built and why.
+
+### GEN 0 — Research and Windows Lab
+
+No Orbit code existed yet, by design. GEN 0 was research and environment inspection. See:
 
 - [`docs/gen0-lab-status.md`](docs/gen0-lab-status.md) — what's installed on the dev machine, what isn't, and when each gap actually needs closing.
 - [`docs/windows-mechanisms.md`](docs/windows-mechanisms.md) — the Windows APIs/ETW providers/kernel mechanisms available for each subsystem Orbit needs, and the kernel-vs-user-space decision for each, with reasoning.

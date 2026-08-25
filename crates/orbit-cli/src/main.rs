@@ -1,0 +1,60 @@
+//! `orbit` — the CLI half of the IPC foundation (directive §24). GEN 1
+//! supports exactly the commands needed to exercise every RequestBody
+//! variant end to end: ping, status, workspace.
+
+use interprocess::local_socket::{traits::Stream as _, GenericNamespaced, Stream, ToNsName};
+use orbit_ipc::{read_message, write_message, Request, RequestBody, Response, ResponseBody};
+use std::io::BufReader;
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let command = args.next();
+
+    let result = match command.as_deref() {
+        Some("ping") => send(RequestBody::Ping),
+        Some("status") => send(RequestBody::Status),
+        Some("workspace") => match args.next() {
+            Some(path) => send(RequestBody::WorkspaceId { path }),
+            None => Err("usage: orbit workspace <path>".to_string()),
+        },
+        Some(other) => Err(format!("unknown command '{other}'. Try: ping | status | workspace <path>")),
+        None => Err("usage: orbit <ping|status|workspace <path>>".to_string()),
+    };
+
+    if let Err(message) = result {
+        eprintln!("error: {message}");
+        std::process::exit(1);
+    }
+}
+
+fn send(body: RequestBody) -> Result<(), String> {
+    let name = orbit_ipc::PIPE_NAME
+        .to_string()
+        .to_ns_name::<GenericNamespaced>()
+        .map_err(|e| e.to_string())?;
+    let mut conn = Stream::connect(name).map_err(|e| format!("cannot reach orbit-core: {e} (is it running?)"))?;
+
+    write_message(&mut conn, &Request::new(body)).map_err(|e| e.to_string())?;
+
+    let mut reader = BufReader::new(conn);
+    let resp: Response = read_message(&mut reader)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "orbit-core closed the connection without responding".to_string())?;
+
+    print(resp.body);
+    Ok(())
+}
+
+fn print(body: ResponseBody) {
+    match body {
+        ResponseBody::Pong { pid, version } => println!("pong from orbit-core (pid {pid}, v{version})"),
+        ResponseBody::WorkspaceId { id, root } => println!("workspace id: {id}\n         root: {root}"),
+        ResponseBody::Status { pid, uptime_secs, version } => {
+            println!("orbit-core pid={pid} version={version} uptime={uptime_secs}s")
+        }
+        ResponseBody::Error { message } => {
+            eprintln!("orbit-core error: {message}");
+            std::process::exit(1);
+        }
+    }
+}

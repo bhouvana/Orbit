@@ -1,0 +1,18 @@
+[package]
+name = "orbit-core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "orbit_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "orbit-core"
+path = "src/main.rs"
+
+[dependencies]
+orbit-ipc = { path = "../orbit-ipc" }
+interprocess = "2"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

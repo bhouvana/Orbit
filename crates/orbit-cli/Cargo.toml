@@ -1,0 +1,12 @@
+[package]
+name = "orbit-cli"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "orbit"
+path = "src/main.rs"
+
+[dependencies]
+orbit-ipc = { path = "../orbit-ipc" }
+interprocess = "2"

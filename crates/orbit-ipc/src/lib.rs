@@ -1,0 +1,93 @@
+//! Wire protocol between `orbit-cli` and `orbit-core`.
+//!
+//! Framing is one JSON object per line (newline-delimited JSON) over a local
+//! socket. That's the whole framing story for GEN 1 — no length prefixes, no
+//! binary encoding.
+//! ponytail: JSON-per-line over a length-prefixed binary format — traffic is
+//! a handful of local CLI round-trips, not a reason for a wire-efficient
+//! encoding yet. Revisit if GEN 4+ pushes high-volume events over this path.
+
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::io::{self, BufRead, Write};
+
+/// Bumped whenever `RequestBody`/`ResponseBody` change in an incompatible
+/// way. A client and server that disagree on this must not silently
+/// misinterpret each other's messages (directive: malformed/incompatible
+/// messages must never crash Orbit).
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Local-socket endpoint name `orbit-core` listens on.
+pub const PIPE_NAME: &str = "orbit-core";
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Request {
+    pub version: u32,
+    pub body: RequestBody,
+}
+
+impl Request {
+    pub fn new(body: RequestBody) -> Self {
+        Self { version: PROTOCOL_VERSION, body }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum RequestBody {
+    /// Liveness check.
+    Ping,
+    /// Resolve workspace identity for a filesystem path.
+    WorkspaceId { path: String },
+    /// Core's own status: pid, uptime, version.
+    Status,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Response {
+    pub version: u32,
+    pub body: ResponseBody,
+}
+
+impl Response {
+    pub fn new(body: ResponseBody) -> Self {
+        Self { version: PROTOCOL_VERSION, body }
+    }
+
+    pub fn error(message: impl Into<String>) -> Self {
+        Self::new(ResponseBody::Error { message: message.into() })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum ResponseBody {
+    Pong { pid: u32, version: String },
+    WorkspaceId { id: String, root: String },
+    Status { pid: u32, uptime_secs: u64, version: String },
+    /// The request was well-formed but couldn't be satisfied, or was
+    /// malformed/unsupported-version. Never a crash, always this instead.
+    Error { message: String },
+}
+
+/// Write one message as a single `\n`-terminated JSON line.
+pub fn write_message<W: Write, T: Serialize>(mut w: W, msg: &T) -> io::Result<()> {
+    let mut json =
+        serde_json::to_string(msg).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    json.push('\n');
+    w.write_all(json.as_bytes())
+}
+
+/// Read one JSON line and deserialize it.
+///
+/// Returns `Ok(None)` on a clean EOF (the peer closed the connection without
+/// sending anything) so callers can tell that apart from `Err` (the peer
+/// sent bytes that aren't valid — a malformed message, handled as data, not
+/// as a reason to crash).
+pub fn read_message<R: BufRead, T: DeserializeOwned>(mut r: R) -> io::Result<Option<T>> {
+    let mut line = String::new();
+    let n = r.read_line(&mut line)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    serde_json::from_str(&line)
+        .map(Some)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}

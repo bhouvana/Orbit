@@ -1,0 +1,126 @@
+//! Integration tests for the IPC foundation: a real server thread, a real
+//! local-socket client, real (de)serialization. Each test picks a unique
+//! pipe name so parallel `cargo test` threads don't collide.
+
+use interprocess::local_socket::{traits::Stream as _, GenericNamespaced, Stream, ToNsName};
+use orbit_core::config::Config;
+use orbit_ipc::{read_message, write_message, Request, RequestBody, Response, ResponseBody};
+use std::io::{BufReader, Write};
+use std::time::Duration;
+
+fn unique_pipe_name(test: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("orbit-core-test-{test}-{}-{nanos}", std::process::id())
+}
+
+/// Spawn the real server on a background thread and give the listener a
+/// moment to bind before the caller connects. GEN 1 has no server-ready
+/// signal to wait on instead — see server.rs's ponytail note on lifecycle.
+fn start_server(name: String) {
+    std::thread::spawn(move || {
+        let _ = orbit_core::server::run(&name, &Config::default());
+    });
+    std::thread::sleep(Duration::from_millis(150));
+}
+
+fn connect(name: &str) -> Stream {
+    let ns = name.to_string().to_ns_name::<GenericNamespaced>().unwrap();
+    Stream::connect(ns).expect("connect to test server")
+}
+
+fn roundtrip(name: &str, req: Request) -> Response {
+    let mut conn = connect(name);
+    write_message(&mut conn, &req).unwrap();
+    let mut reader = BufReader::new(conn);
+    read_message(&mut reader).unwrap().expect("server closed without responding")
+}
+
+#[test]
+fn ping_returns_pong_with_server_pid() {
+    let name = unique_pipe_name("ping");
+    start_server(name.clone());
+
+    let resp = roundtrip(&name, Request::new(RequestBody::Ping));
+
+    match resp.body {
+        ResponseBody::Pong { pid, .. } => assert_eq!(pid, std::process::id()),
+        other => panic!("expected Pong, got {other:?}"),
+    }
+}
+
+#[test]
+fn status_reports_the_running_server() {
+    let name = unique_pipe_name("status");
+    start_server(name.clone());
+
+    let resp = roundtrip(&name, Request::new(RequestBody::Status));
+
+    match resp.body {
+        ResponseBody::Status { pid, .. } => assert_eq!(pid, std::process::id()),
+        other => panic!("expected Status, got {other:?}"),
+    }
+}
+
+#[test]
+fn workspace_id_is_stable_across_equivalent_path_spellings() {
+    let name = unique_pipe_name("workspace");
+    start_server(name.clone());
+    let dir = std::env::temp_dir();
+
+    let resp1 = roundtrip(&name, Request::new(RequestBody::WorkspaceId { path: dir.display().to_string() }));
+    let dotted = dir.join(".").display().to_string();
+    let resp2 = roundtrip(&name, Request::new(RequestBody::WorkspaceId { path: dotted }));
+
+    let id1 = match resp1.body {
+        ResponseBody::WorkspaceId { id, .. } => id,
+        other => panic!("expected WorkspaceId, got {other:?}"),
+    };
+    let id2 = match resp2.body {
+        ResponseBody::WorkspaceId { id, .. } => id,
+        other => panic!("expected WorkspaceId, got {other:?}"),
+    };
+    assert_eq!(id1, id2, "same directory via different path spellings must yield the same workspace id");
+}
+
+#[test]
+fn workspace_id_for_a_missing_path_is_an_error_response_not_a_crash() {
+    let name = unique_pipe_name("workspace-missing");
+    start_server(name.clone());
+
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::WorkspaceId { path: "Z:\\definitely-does-not-exist-8f3c1a".to_string() }),
+    );
+
+    assert!(matches!(resp.body, ResponseBody::Error { .. }));
+}
+
+#[test]
+fn malformed_request_gets_an_error_response_and_the_server_keeps_serving() {
+    let name = unique_pipe_name("malformed");
+    start_server(name.clone());
+
+    let mut conn = connect(&name);
+    conn.write_all(b"not json\n").unwrap();
+    let mut reader = BufReader::new(conn);
+    let resp: Response = read_message(&mut reader).unwrap().expect("server closed without responding");
+    assert!(matches!(resp.body, ResponseBody::Error { .. }));
+
+    // The server must still accept new connections after a malformed one.
+    let resp2 = roundtrip(&name, Request::new(RequestBody::Ping));
+    assert!(matches!(resp2.body, ResponseBody::Pong { .. }));
+}
+
+#[test]
+fn unsupported_protocol_version_gets_an_error_response() {
+    let name = unique_pipe_name("badversion");
+    start_server(name.clone());
+
+    let bad = Request { version: 9999, body: RequestBody::Ping };
+    let resp = roundtrip(&name, bad);
+
+    assert!(matches!(resp.body, ResponseBody::Error { .. }));
+}
