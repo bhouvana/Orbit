@@ -6,3 +6,7 @@ edition = "2021"
 [lib]
 name = "orbit_workspace"
 path = "src/lib.rs"
+
+[dependencies]
+toml = "0.8"
+serde_json = "1"
