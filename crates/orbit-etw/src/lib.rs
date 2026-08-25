@@ -15,18 +15,19 @@
 //! with a clear `Err`; the caller (Orbit Core) must keep serving every other
 //! request when that happens, not crash or refuse to start.
 //!
-//! ponytail: both traces use the classic NT-Kernel-Logger-family MOF
-//! providers, not the modern manifest-based GUIDs `windows-mechanisms.md`
-//! §1/§2 named at GEN 0 — both are legitimate, documented, admin-gated
-//! mechanisms for the same capability. See ADR-006/ADR-007, which update §1
-//! and §2 with this implementation-time refinement (exactly what those
-//! documents' own closing lines ask for: verify at implementation time, not
-//! against the GEN 0 doc).
+//! The process trace uses the classic NT-Kernel-Logger-family "Process" MOF
+//! provider (ADR-006); the file trace uses the modern manifest-based
+//! `Microsoft-Windows-Kernel-File` provider (ADR-007) — the classic "FileIo"
+//! MOF provider `windows-mechanisms.md` §2 originally named was tried first
+//! and abandoned on real evidence (see the filesystem section below). Both
+//! choices are documented, admin-gated mechanisms; which one ended up used
+//! for which subsystem was decided at implementation time, not assumed from
+//! the GEN 0 doc — exactly what that document's own closing line asks for.
 
 use ferrisetw::parser::Parser;
 use ferrisetw::provider::{kernel_providers, Provider};
 use ferrisetw::schema_locator::SchemaLocator;
-use ferrisetw::trace::KernelTrace;
+use ferrisetw::trace::{KernelTrace, UserTrace};
 use ferrisetw::EventRecord;
 use std::time::SystemTime;
 
@@ -136,68 +137,66 @@ fn to_process_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Opt
 
 // --- Filesystem activity (GEN 6) ---
 //
-// Classic "FileIo" kernel MOF provider — GUID
-// `90cbdc39-4a3e-11d1-84f4-0000f80464e3`, documented at
-// [FileIo class](https://learn.microsoft.com/en-us/windows/win32/etw/fileio)/
-// [FileIo_Name class](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-name).
-// The intended scope is the `FileIo_Name` event group (opcodes 32/35 —
-// Create/Delete): its schema is just `FileObject` + `FileName`, enough to
-// answer "what file was created/deleted by what process" — GEN 6's
-// "attribute filesystem activity to processes/workspaces" milestone —
-// without the Read/Write volume (`FileIo_ReadWrite`), whose events only
-// carry a `FileObject` key, not a filename (would need a
-// `FileObject → FileName` join table this generation doesn't build; see
-// ADR-007 Limitations).
+// Modern manifest-based "Microsoft-Windows-Kernel-File" provider — GUID
+// `edd08927-9cc4-4e65-b970-c2560fb5c289` (verified against the published
+// manifest at
+// https://github.com/repnz/etw-providers-docs/blob/master/Manifests-Win10-18990/Microsoft-Windows-Kernel-File.xml).
+// Filtered to event ID 12 (`Create`, whose template includes `FileName`
+// directly) and 18 (`SetDelete`, the documented "mark for deletion on
+// close" event — the ETW equivalent of a delete). `FileEventKind::Other`
+// keeps surfacing anything else, same reasoning as before.
 //
-// ponytail (temporary, first-measurement-pass instrumentation):
-// `FileEventKind::Other(opcode)` surfaces *any* `FileIo`-class opcode this
-// module doesn't yet interpret, instead of silently discarding it. Two real
-// elevated measurements shaped this: `DISK_FILE_IO_PROVIDER` alone first
-// showed zero live events across a real `cargo build`; adding
-// `FILE_IO_PROVIDER` (`EVENT_TRACE_FLAG_FILE_IO`) to check whether that flag
-// was the missing piece instead revealed `FileIo_OpEnd` (opcode 76) firing
-// for every file I/O completion *system-wide*, 29,282 events for one
-// `Out-File`/`Remove-Item` pair, 28,258 dropped before they could be read —
-// pulled back out for exactly that reason (see `run_file_trace` and
-// ADR-007). `Other` stays so the next measurement round shows what's
-// actually arriving under `DISK_FILE_IO_PROVIDER` alone, cleanly this time.
+// This is a real course correction, not the original plan: the classic MOF
+// "FileIo" provider (GUID `90cbdc39-4a3e-11d1-84f4-0000f80464e3`,
+// `windows-mechanisms.md` §2's original pick, mirroring GEN 5's classic
+// Process provider choice) was tried first and abandoned after two clean
+// elevated measurements. `DISK_FILE_IO_PROVIDER`
+// (`EVENT_TRACE_FLAG_DISK_FILE_IO`) alone: zero events of any kind — not
+// even to the `Other` catch-all — across both a full `cargo build` and an
+// isolated, deliberate `Out-File`/`Remove-Item`, despite the trace
+// reporting itself active and `dropped: 0` (so it wasn't an eviction
+// problem — nothing arrived at all). Adding `FILE_IO_PROVIDER`
+// (`EVENT_TRACE_FLAG_FILE_IO`) to test whether that was the missing flag
+// instead revealed `FileIo_OpEnd` (opcode 76) firing for *every* file I/O
+// completion system-wide: 29,282 events for that same one-file test,
+// 28,258 dropped before they could be read — pure noise, no filename, no
+// use. Switching mechanisms (`UserTrace` + this GUID, not `KernelTrace` +
+// classic flags) rather than continuing to guess at classic-provider flag
+// combinations. Full story in ADR-007.
 //
-// `FileIo_Name` has no `ProcessId` field at all — unlike the Process class,
-// which explicitly documents its header PID as unreliable for Start events,
-// nothing here says the opposite for FileIo, and file operations happen
-// synchronously in the calling thread's own context (no cross-process
-// logging quirk like process creation has). `record.process_id()` (the
-// standard ETW event-header PID) is used on that basis.
+// The `Create` template doesn't include `ProcessId` either — `IssuingThreadId`
+// yes, `ProcessId` no — so `record.process_id()` (the event header PID) is
+// used, same reasoning as the classic-provider attempt: file operations are
+// logged synchronously in the calling thread's own context.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileEventKind {
-    /// Opcode 32 — a file was created or opened.
+    /// Event ID 12 — a file was created or opened.
     Created,
-    /// Opcode 35 — a file was deleted.
+    /// Event ID 18 — a file was marked for deletion (deleted when the last
+    /// handle closes).
     Deleted,
-    /// Any other `FileIo`-class opcode, carrying the raw value — see the
-    /// ponytail note above this enum. Includes opcode 36 (`FileRundown`,
-    /// which the docs say fires at the *end* of a trace session, not the
-    /// start — an earlier version of this comment wrongly said otherwise).
-    Other(u8),
+    /// Any other Kernel-File event ID, carrying the raw value — GEN 6's
+    /// first-measurement-pass diagnostic (see the module comment above and
+    /// ADR-007), kept after the classic-provider course correction so a
+    /// live run keeps showing what's actually arriving.
+    Other(u16),
 }
 
 #[derive(Debug, Clone)]
 pub struct FileTraceEvent {
     pub kind: FileEventKind,
     pub pid: u32,
-    /// Full path, not including the drive letter (that's what the schema
-    /// gives — see `FileIo_Name.FileName` in the source comment above).
-    /// `None` for opcodes whose schema doesn't have a `FileName` field
-    /// (e.g. `FileIo_ReadWrite`, reachable via `FileEventKind::Other` while
-    /// `FILE_IO_PROVIDER` is enabled for this diagnostic pass).
+    /// Full path, when the schema parses cleanly and this event ID's
+    /// template actually has a `FileName` field (`Created` does; some
+    /// `Other` event IDs won't).
     pub file_name: Option<String>,
     pub timestamp: SystemTime,
 }
 
 /// A running file-activity trace. Same `Drop`/`stop()` contract as
 /// `ProcessTrace`.
-pub struct FileTrace(KernelTrace);
+pub struct FileTrace(UserTrace);
 
 impl FileTrace {
     pub fn stop(self) -> Result<(), String> {
@@ -205,11 +204,17 @@ impl FileTrace {
     }
 }
 
+/// The `Microsoft-Windows-Kernel-File` provider GUID, as a plain integer
+/// literal grouped to match the GUID's own `8-4-4-4-12` hex-digit fields —
+/// same literal style `ferrisetw`'s own test suite uses for
+/// `Microsoft-Windows-Kernel-Process` (`tests/file_trace.rs`, an
+/// unfortunately-named file about ETL log files, not filesystem activity).
+const KERNEL_FILE_PROVIDER_GUID: u128 = 0xedd08927_9cc4_4e65_b970_c2560fb5c289;
+
 /// Start consuming file activity; same non-blocking, fails-fast-if-not-
-/// elevated contract as `run_process_trace`. A separate `KernelTrace`
-/// session from the process trace (Windows supports multiple concurrently
-/// active system-flag sessions with distinct names since Windows 8), so
-/// each can fail or be stopped independently.
+/// elevated contract as `run_process_trace`. A `UserTrace` (not
+/// `KernelTrace` — see the module comment above), so it doesn't compete
+/// with the process trace's kernel-logger-family session at all.
 pub fn run_file_trace(mut on_event: impl FnMut(FileTraceEvent) + Send + Sync + 'static) -> Result<FileTrace, String> {
     let callback = move |record: &EventRecord, schema_locator: &SchemaLocator| {
         if let Some(event) = to_file_event(record, schema_locator) {
@@ -217,16 +222,9 @@ pub fn run_file_trace(mut on_event: impl FnMut(FileTraceEvent) + Send + Sync + '
         }
     };
 
-    // DISK_FILE_IO_PROVIDER only. FILE_IO_PROVIDER (EVENT_TRACE_FLAG_FILE_IO)
-    // was tried in an earlier round of this generation's measurement and
-    // pulled back out: it fires `FileIo_OpEnd` (opcode 76) for *every* file
-    // I/O completion system-wide, not just this process's — a real elevated
-    // run measured 29,282 events for one `Out-File`/`Remove-Item` pair,
-    // 28,258 of them dropped before they could be read, all noise. See
-    // ADR-007 for the full story.
-    let provider = Provider::kernel(&kernel_providers::DISK_FILE_IO_PROVIDER).add_callback(callback).build();
+    let provider = Provider::by_guid(KERNEL_FILE_PROVIDER_GUID).add_callback(callback).build();
 
-    let trace = KernelTrace::new()
+    let trace = UserTrace::new()
         .named("OrbitFileTrace".to_string())
         .enable(provider)
         .start_and_process()
@@ -236,9 +234,9 @@ pub fn run_file_trace(mut on_event: impl FnMut(FileTraceEvent) + Send + Sync + '
 }
 
 fn to_file_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Option<FileTraceEvent> {
-    let kind = match record.opcode() {
-        32 => FileEventKind::Created,
-        35 => FileEventKind::Deleted,
+    let kind = match record.event_id() {
+        12 => FileEventKind::Created,
+        18 => FileEventKind::Deleted,
         other => FileEventKind::Other(other),
     };
     let schema = schema_locator.event_schema(record).ok()?;
