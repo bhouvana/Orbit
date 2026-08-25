@@ -147,6 +147,37 @@ fn workspace_discover_for_a_missing_path_is_an_error_response_not_a_crash() {
 }
 
 #[test]
+fn process_list_includes_this_test_process() {
+    let name = unique_pipe_name("ps");
+    start_server(name.clone());
+
+    let resp = roundtrip(&name, Request::new(RequestBody::ProcessList { workspace: None }));
+
+    match resp.body {
+        ResponseBody::ProcessList { processes } => {
+            assert!(processes.iter().any(|p| p.pid == std::process::id()));
+        }
+        other => panic!("expected ProcessList, got {other:?}"),
+    }
+}
+
+#[test]
+fn process_list_filtered_by_a_bogus_workspace_path_is_an_empty_list_not_an_error() {
+    let name = unique_pipe_name("ps-bogus");
+    start_server(name.clone());
+
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::ProcessList { workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()) }),
+    );
+
+    match resp.body {
+        ResponseBody::ProcessList { processes } => assert!(processes.is_empty()),
+        other => panic!("expected an empty ProcessList, got {other:?}"),
+    }
+}
+
+#[test]
 fn unsupported_protocol_version_gets_an_error_response() {
     let name = unique_pipe_name("badversion");
     start_server(name.clone());

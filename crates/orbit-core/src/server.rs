@@ -82,5 +82,27 @@ fn handle_request(body: RequestBody, pid: u32, started: Instant) -> Response {
             }),
             Err(e) => Response::error(format!("cannot discover workspace at '{path}': {e}")),
         },
+        RequestBody::ProcessList { workspace } => match orbit_process::snapshot() {
+            Ok(graph) => {
+                let procs: Vec<&orbit_process::Process> = match &workspace {
+                    Some(path) => graph.for_workspace(Path::new(path)),
+                    None => graph.processes.iter().collect(),
+                };
+                Response::new(ResponseBody::ProcessList {
+                    processes: procs
+                        .into_iter()
+                        .map(|p| orbit_ipc::ProcessInfo {
+                            pid: p.pid,
+                            ppid: p.ppid,
+                            name: p.name.clone(),
+                            image_path: p.image_path.as_ref().map(|path| path.display().to_string()),
+                            working_set_bytes: p.working_set_bytes,
+                            thread_count: p.thread_count,
+                        })
+                        .collect(),
+                })
+            }
+            Err(e) => Response::error(format!("cannot snapshot processes: {e}")),
+        },
     }
 }
