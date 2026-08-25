@@ -141,45 +141,56 @@ fn to_process_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Opt
 // `edd08927-9cc4-4e65-b970-c2560fb5c289` (verified against the published
 // manifest at
 // https://github.com/repnz/etw-providers-docs/blob/master/Manifests-Win10-18990/Microsoft-Windows-Kernel-File.xml).
-// Filtered to event ID 12 (`Create`, whose template includes `FileName`
-// directly) and 18 (`SetDelete`, the documented "mark for deletion on
-// close" event — the ETW equivalent of a delete). `FileEventKind::Other`
-// keeps surfacing anything else, same reasoning as before.
+// Filtered by keyword (`ProviderBuilder::any`, `MatchAnyKeyword`) to just
+// `KERNEL_FILE_KEYWORD_CREATE` (`0x80`) and `KERNEL_FILE_KEYWORD_DELETE_PATH`
+// (`0x400`) — the kernel itself only generates events tagged with one of
+// these, instead of every FileIo-class event flowing through and getting
+// discarded client-side. Event ID 12 (`Create`) carries the path in its
+// `FileName` field; event ID 26 (`DeletePath`) carries it in `FilePath`
+// (a *different* field name — not a typo).
 //
-// This is a real course correction, not the original plan: the classic MOF
-// "FileIo" provider (GUID `90cbdc39-4a3e-11d1-84f4-0000f80464e3`,
-// `windows-mechanisms.md` §2's original pick, mirroring GEN 5's classic
-// Process provider choice) was tried first and abandoned after two clean
-// elevated measurements. `DISK_FILE_IO_PROVIDER`
-// (`EVENT_TRACE_FLAG_DISK_FILE_IO`) alone: zero events of any kind — not
-// even to the `Other` catch-all — across both a full `cargo build` and an
-// isolated, deliberate `Out-File`/`Remove-Item`, despite the trace
-// reporting itself active and `dropped: 0` (so it wasn't an eviction
-// problem — nothing arrived at all). Adding `FILE_IO_PROVIDER`
-// (`EVENT_TRACE_FLAG_FILE_IO`) to test whether that was the missing flag
-// instead revealed `FileIo_OpEnd` (opcode 76) firing for *every* file I/O
-// completion system-wide: 29,282 events for that same one-file test,
-// 28,258 dropped before they could be read — pure noise, no filename, no
-// use. Switching mechanisms (`UserTrace` + this GUID, not `KernelTrace` +
-// classic flags) rather than continuing to guess at classic-provider flag
-// combinations. Full story in ADR-007.
+// This mechanism (not the original plan) and this exact keyword scoping
+// (not the mechanism's first working cut either) are both the product of
+// real elevated measurement, not documentation alone:
 //
-// The `Create` template doesn't include `ProcessId` either — `IssuingThreadId`
-// yes, `ProcessId` no — so `record.process_id()` (the event header PID) is
+// 1. The classic MOF "FileIo" provider (GUID
+//    `90cbdc39-4a3e-11d1-84f4-0000f80464e3`, `windows-mechanisms.md` §2's
+//    original pick, mirroring GEN 5's classic Process provider choice) was
+//    tried first. `DISK_FILE_IO_PROVIDER` alone: zero events of any kind —
+//    not even to a raw-opcode diagnostic catch-all — across a full `cargo
+//    build` and an isolated `Out-File`/`Remove-Item`, with `dropped: 0`
+//    proving it wasn't an eviction problem; nothing arrived at all. Adding
+//    `FILE_IO_PROVIDER` to test the flag combination instead revealed
+//    `FileIo_OpEnd` firing for every file I/O completion system-wide:
+//    29,282 events for that one file, 28,258 dropped, pure noise.
+// 2. Switched to this modern provider (`UserTrace` + GUID, not
+//    `KernelTrace` + flags). First cut enabled the whole provider
+//    unfiltered: real `Create`/delete events appeared with correct
+//    filenames and PIDs — the mechanism itself works — but so did enormous
+//    volume of unrelated per-handle lifecycle noise (Cleanup, Close,
+//    QueryInfo, ...) from ordinary desktop activity (a single PowerShell
+//    session loading its own module manifests generated tens of thousands
+//    of events), which is what led to the keyword filter above.
+//
+// Full story in ADR-007.
+//
+// Neither template includes `ProcessId` — `Create`'s has `IssuingThreadId`,
+// not a process id — so `record.process_id()` (the event header PID) is
 // used, same reasoning as the classic-provider attempt: file operations are
 // logged synchronously in the calling thread's own context.
+
+/// `KERNEL_FILE_KEYWORD_CREATE | KERNEL_FILE_KEYWORD_DELETE_PATH`.
+const FILE_TRACE_KEYWORDS: u64 = 0x80 | 0x400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileEventKind {
     /// Event ID 12 — a file was created or opened.
     Created,
-    /// Event ID 18 — a file was marked for deletion (deleted when the last
-    /// handle closes).
+    /// Event ID 26 — a file was deleted (or marked for deletion).
     Deleted,
-    /// Any other Kernel-File event ID, carrying the raw value — GEN 6's
-    /// first-measurement-pass diagnostic (see the module comment above and
-    /// ADR-007), kept after the classic-provider course correction so a
-    /// live run keeps showing what's actually arriving.
+    /// Any other Kernel-File event ID that slips past the keyword filter,
+    /// carrying the raw value — kept as a safety net after the two rounds
+    /// of course correction above, not expected to fire often now.
     Other(u16),
 }
 
@@ -187,9 +198,10 @@ pub enum FileEventKind {
 pub struct FileTraceEvent {
     pub kind: FileEventKind,
     pub pid: u32,
-    /// Full path, when the schema parses cleanly and this event ID's
-    /// template actually has a `FileName` field (`Created` does; some
-    /// `Other` event IDs won't).
+    /// Full path, when the schema parses cleanly. `Created` reads it from
+    /// the `FileName` field; `Deleted` from `FilePath` — genuinely
+    /// different field names on genuinely different event templates, not a
+    /// typo (see the module comment above).
     pub file_name: Option<String>,
     pub timestamp: SystemTime,
 }
@@ -222,7 +234,7 @@ pub fn run_file_trace(mut on_event: impl FnMut(FileTraceEvent) + Send + Sync + '
         }
     };
 
-    let provider = Provider::by_guid(KERNEL_FILE_PROVIDER_GUID).add_callback(callback).build();
+    let provider = Provider::by_guid(KERNEL_FILE_PROVIDER_GUID).any(FILE_TRACE_KEYWORDS).add_callback(callback).build();
 
     let trace = UserTrace::new()
         .named("OrbitFileTrace".to_string())
@@ -234,14 +246,14 @@ pub fn run_file_trace(mut on_event: impl FnMut(FileTraceEvent) + Send + Sync + '
 }
 
 fn to_file_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Option<FileTraceEvent> {
-    let kind = match record.event_id() {
-        12 => FileEventKind::Created,
-        18 => FileEventKind::Deleted,
-        other => FileEventKind::Other(other),
+    let (kind, field) = match record.event_id() {
+        12 => (FileEventKind::Created, "FileName"),
+        26 => (FileEventKind::Deleted, "FilePath"),
+        other => (FileEventKind::Other(other), "FileName"),
     };
     let schema = schema_locator.event_schema(record).ok()?;
     let parser = Parser::create(record, &schema);
-    let file_name = parser.try_parse::<String>("FileName").ok();
+    let file_name = parser.try_parse::<String>(field).ok();
 
     Some(FileTraceEvent { kind, pid: record.process_id(), file_name, timestamp: SystemTime::now() })
 }
