@@ -216,24 +216,29 @@ fn an_events_query_does_not_observe_its_own_event() {
 }
 
 #[test]
-fn etw_unavailable_without_elevation_is_reported_not_a_crash() {
+fn etw_traces_unavailable_without_elevation_are_reported_not_a_crash() {
     let name = unique_pipe_name("etw-status");
     start_server(name.clone());
 
     let resp = roundtrip(&name, Request::new(RequestBody::Status));
     match resp.body {
         // This test suite runs unelevated (see docs/threat-model.md,
-        // ADR-006) — asserting the real, observed value, not a hoped-for
-        // one. If this suite ever runs elevated, this assertion failing is
-        // itself the useful signal that the environment changed.
-        ResponseBody::Status { etw_active, .. } => assert!(!etw_active, "etw_active should be false without elevation"),
+        // ADR-006/ADR-007) — asserting the real, observed value, not a
+        // hoped-for one. If this suite ever runs elevated, these assertions
+        // failing is itself the useful signal that the environment changed.
+        ResponseBody::Status { etw_process_active, etw_file_active, cpu_time_ms, .. } => {
+            assert!(!etw_process_active, "etw_process_active should be false without elevation");
+            assert!(!etw_file_active, "etw_file_active should be false without elevation");
+            assert!(cpu_time_ms.is_some(), "Core must always be able to read its own CPU time");
+        }
         other => panic!("expected Status, got {other:?}"),
     }
 
     let events_resp = roundtrip(&name, Request::new(RequestBody::Events { limit: 50 }));
     match events_resp.body {
         ResponseBody::Events { events, .. } => {
-            assert!(events.iter().any(|e| e.operation == "etw.unavailable"), "an unelevated Core must record why ETW didn't start, not stay silent");
+            assert!(events.iter().any(|e| e.operation == "etw.process_unavailable"), "an unelevated Core must record why the process trace didn't start, not stay silent");
+            assert!(events.iter().any(|e| e.operation == "etw.file_unavailable"), "an unelevated Core must record why the file trace didn't start, not stay silent");
         }
         other => panic!("expected Events, got {other:?}"),
     }
