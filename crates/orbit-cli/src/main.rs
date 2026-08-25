@@ -60,8 +60,9 @@ fn print(body: ResponseBody) {
     match body {
         ResponseBody::Pong { pid, version } => println!("pong from orbit-core (pid {pid}, v{version})"),
         ResponseBody::WorkspaceId { id, root } => println!("workspace id: {id}\n         root: {root}"),
-        ResponseBody::Status { pid, uptime_secs, version } => {
-            println!("orbit-core pid={pid} version={version} uptime={uptime_secs}s")
+        ResponseBody::Status { pid, uptime_secs, version, etw_active } => {
+            let etw = if etw_active { "active" } else { "unavailable (not running elevated)" };
+            println!("orbit-core pid={pid} version={version} uptime={uptime_secs}s etw={etw}")
         }
         ResponseBody::WorkspaceGraph { root, components } => {
             println!("workspace root: {root}");
