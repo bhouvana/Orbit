@@ -1,0 +1,11 @@
+[package]
+name = "orbit-etw"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "orbit_etw"
+path = "src/lib.rs"
+
+[dependencies]
+ferrisetw = "1.2"
