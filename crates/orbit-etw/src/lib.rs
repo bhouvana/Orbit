@@ -1,29 +1,27 @@
-//! ETW consumption (`docs/windows-mechanisms.md` §1, GEN 5): observe process
-//! start/stop as it happens, not just at snapshot time (GEN 3).
+//! ETW consumption (`docs/windows-mechanisms.md` §1/§2, GEN 5/6): observe
+//! process start/stop and file create/delete as they happen, not just at
+//! snapshot time (GEN 3) or discovery time (GEN 2).
 //!
-//! Consumes the classic "Process" kernel MOF provider — GUID
-//! `3d6fa8d0-fe05-11d0-9dda-00c04fd7ba7c`, enabled via
-//! `EVENT_TRACE_FLAG_PROCESS` — through `ferrisetw`, an established Rust ETW
-//! consumer crate. Hand-rolling `StartTrace`/`OpenTrace`/`ProcessTrace` and
-//! TDH property parsing correctly is a materially bigger undertaking than
-//! GEN 3's Toolhelp calls (variable-length `EVENT_TRACE_PROPERTIES` buffers,
-//! callback marshaling, TDH schema decoding) — exactly the case workflow
-//! step 7 carves out for a well-established dependency over raw FFI.
-//! Sources: [Process class](https://learn.microsoft.com/en-us/windows/win32/etw/process),
-//! [Process_TypeGroup1 class](https://learn.microsoft.com/en-us/windows/win32/etw/process-typegroup1).
-//!
-//! ponytail: this is the classic NT-Kernel-Logger-family "Process" MOF
-//! provider, not the modern manifest-based `Microsoft-Windows-Kernel-Process`
-//! GUID `windows-mechanisms.md` §1 named at GEN 0 — both are legitimate,
-//! documented, admin-gated mechanisms for the same capability. See ADR-006,
-//! which updates §1 with this implementation-time refinement (exactly what
-//! that document's own closing line asks for: verify at implementation
-//! time, not against the GEN 0 doc).
+//! Consumes classic NT-Kernel-Logger-family MOF providers through
+//! `ferrisetw`, an established Rust ETW consumer crate. Hand-rolling
+//! `StartTrace`/`OpenTrace`/`ProcessTrace` and TDH property parsing
+//! correctly is a materially bigger undertaking than GEN 3's Toolhelp calls
+//! (variable-length `EVENT_TRACE_PROPERTIES` buffers, callback marshaling,
+//! TDH schema decoding) — exactly the case workflow step 7 carves out for a
+//! well-established dependency over raw FFI.
 //!
 //! Requires `SeSystemProfilePrivilege` (administrator) — see
-//! `docs/threat-model.md`. Starting the trace as a non-elevated user fails
+//! `docs/threat-model.md`. Starting a trace as a non-elevated user fails
 //! with a clear `Err`; the caller (Orbit Core) must keep serving every other
 //! request when that happens, not crash or refuse to start.
+//!
+//! ponytail: both traces use the classic NT-Kernel-Logger-family MOF
+//! providers, not the modern manifest-based GUIDs `windows-mechanisms.md`
+//! §1/§2 named at GEN 0 — both are legitimate, documented, admin-gated
+//! mechanisms for the same capability. See ADR-006/ADR-007, which update §1
+//! and §2 with this implementation-time refinement (exactly what those
+//! documents' own closing lines ask for: verify at implementation time, not
+//! against the GEN 0 doc).
 
 use ferrisetw::parser::Parser;
 use ferrisetw::provider::{kernel_providers, Provider};
@@ -31,6 +29,14 @@ use ferrisetw::schema_locator::SchemaLocator;
 use ferrisetw::trace::KernelTrace;
 use ferrisetw::EventRecord;
 use std::time::SystemTime;
+
+// --- Process lifecycle (GEN 5) ---
+//
+// Classic "Process" kernel MOF provider — GUID
+// `3d6fa8d0-fe05-11d0-9dda-00c04fd7ba7c`, enabled via
+// `EVENT_TRACE_FLAG_PROCESS`. Sources:
+// [Process class](https://learn.microsoft.com/en-us/windows/win32/etw/process),
+// [Process_TypeGroup1 class](https://learn.microsoft.com/en-us/windows/win32/etw/process-typegroup1).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessEventKind {
@@ -126,4 +132,99 @@ fn to_process_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Opt
     let image_file_name = parser.try_parse::<String>("ImageFileName").ok();
 
     Some(ProcessTraceEvent { kind, pid, ppid, image_file_name, timestamp: SystemTime::now() })
+}
+
+// --- Filesystem activity (GEN 6) ---
+//
+// Classic "FileIo" kernel MOF provider — GUID
+// `90cbdc39-4a3e-11d1-84f4-0000f80464e3`, enabled via
+// `EVENT_TRACE_FLAG_DISK_FILE_IO` (the base flag the
+// [FileIo class docs](https://learn.microsoft.com/en-us/windows/win32/etw/fileio)
+// say is required before any FileIo event flows at all). Scoped to the
+// `FileIo_Name` event group only (opcodes 0/32/35/36 — Name/Create/
+// Delete/Rundown, [documented here](https://learn.microsoft.com/en-us/windows/win32/etw/fileio-name)):
+// the schema for that group is just `FileObject` + `FileName`, which is
+// enough to answer "what file was created/deleted by what process" — GEN
+// 6's "attribute filesystem activity to processes/workspaces" milestone —
+// without the `EVENT_TRACE_FLAG_FILE_IO` Read/Write volume, whose events
+// (`FileIo_ReadWrite`) only carry a `FileObject` key, not a filename; using
+// them would need a `FileObject → FileName` join table this generation
+// doesn't build (see ADR-007 Limitations).
+//
+// `FileIo_Name` has no `ProcessId` field at all — unlike the Process class,
+// which explicitly documents its header PID as unreliable for Start events,
+// nothing here says the opposite for FileIo, and file operations happen
+// synchronously in the calling thread's own context (no cross-process
+// logging quirk like process creation has). `record.process_id()` (the
+// standard ETW event-header PID) is used on that basis.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileEventKind {
+    /// Opcode 32 — a file was created or opened.
+    Created,
+    /// Opcode 35 — a file was deleted.
+    Deleted,
+    /// Opcode 0/36 — a file already open when the trace started/stopped
+    /// (session rundown enumeration, not a live event) — the `FileIo`
+    /// equivalent of the process trace's `AlreadyRunning`.
+    Rundown,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileTraceEvent {
+    pub kind: FileEventKind,
+    pub pid: u32,
+    /// Full path, not including the drive letter (that's what the schema
+    /// gives — see `FileIo_Name.FileName` in the source comment above).
+    pub file_name: Option<String>,
+    pub timestamp: SystemTime,
+}
+
+/// A running file-activity trace. Same `Drop`/`stop()` contract as
+/// `ProcessTrace`.
+pub struct FileTrace(KernelTrace);
+
+impl FileTrace {
+    pub fn stop(self) -> Result<(), String> {
+        self.0.stop().map_err(|e| format!("{e:?}"))
+    }
+}
+
+/// Start consuming file create/delete activity; same non-blocking,
+/// fails-fast-if-not-elevated contract as `run_process_trace`. A separate
+/// `KernelTrace` session from the process trace (Windows supports multiple
+/// concurrently active system-flag sessions with distinct names since
+/// Windows 8), so each can fail or be stopped independently.
+pub fn run_file_trace(mut on_event: impl FnMut(FileTraceEvent) + Send + Sync + 'static) -> Result<FileTrace, String> {
+    let callback = move |record: &EventRecord, schema_locator: &SchemaLocator| {
+        if let Some(event) = to_file_event(record, schema_locator) {
+            on_event(event);
+        }
+    };
+
+    let provider = Provider::kernel(&kernel_providers::DISK_FILE_IO_PROVIDER).add_callback(callback).build();
+
+    let trace = KernelTrace::new()
+        .named("OrbitFileTrace".to_string())
+        .enable(provider)
+        .start_and_process()
+        .map_err(|e| format!("{e:?}"))?;
+
+    Ok(FileTrace(trace))
+}
+
+fn to_file_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Option<FileTraceEvent> {
+    let kind = match record.opcode() {
+        32 => FileEventKind::Created,
+        35 => FileEventKind::Deleted,
+        0 | 36 => FileEventKind::Rundown,
+        // Anything else isn't part of the FileIo_Name group this provider
+        // flag actually delivers; skipped, not an error.
+        _ => return None,
+    };
+    let schema = schema_locator.event_schema(record).ok()?;
+    let parser = Parser::create(record, &schema);
+    let file_name = parser.try_parse::<String>("FileName").ok();
+
+    Some(FileTraceEvent { kind, pid: record.process_id(), file_name, timestamp: SystemTime::now() })
 }
