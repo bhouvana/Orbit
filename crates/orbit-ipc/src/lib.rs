@@ -85,6 +85,14 @@ pub enum RequestBody {
     /// of Core's own privilege; see `orbit-snapshot`'s module doc for why
     /// that split matters.
     SnapshotReproducePlan { path: String, id: String },
+    /// Whether `path`'s root is WSL-hosted and, if so, the real
+    /// `wsl --export` command that would capture its distro's entire
+    /// filesystem to `out_file` (GEN 11) — read-only, computes only.
+    SnapshotImageExportPlan { path: String, out_file: String },
+    /// The real `wsl --import` command that would restore `in_file` as a
+    /// new distro — a standalone operation, no workspace path needed.
+    /// Read-only, computes only.
+    SnapshotImageImportPlan { in_file: String, distro_name: String, install_location: String },
 }
 
 /// Wire form of `orbit_workspace::Component`. `orbit-ipc` intentionally does
@@ -307,6 +315,11 @@ pub enum ResponseBody {
     SnapshotShown { snapshot: SnapshotInfo },
     SnapshotDiffed { diff: SnapshotDiffInfo },
     SnapshotReproducePlan { steps: Vec<ReproductionStepInfo> },
+    /// `distro: None` means `path`'s root isn't WSL-hosted at all;
+    /// `distro: Some(_)` with `command: None` means it is, but `wsl.exe`
+    /// wasn't found on `PATH`.
+    SnapshotImageExportPlan { distro: Option<String>, command: Option<Vec<String>> },
+    SnapshotImageImportPlan { command: Option<Vec<String>> },
     /// The request was well-formed but couldn't be satisfied, or was
     /// malformed/unsupported-version. Never a crash, always this instead.
     Error { message: String },
