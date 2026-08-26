@@ -1,9 +1,19 @@
 //! Workspace Snapshots (directive §15, GEN 10): capture a point-in-time
 //! picture of a workspace's declared and observed state, persist it,
-//! compare two of them. **Not** automatic historical tracking across the
-//! event corpus (GEN 15's separate, bigger job) — an explicit "what does
-//! this workspace look like right now," saved when asked, compared when
-//! asked.
+//! compare two of them. An explicit "what does this workspace look like
+//! right now," saved when asked, compared when asked — **not** automatic
+//! historical tracking across the event corpus (the event bus, ADR-011, is
+//! bounded, in-memory, and gone on Core restart; it was never meant to be
+//! history).
+//!
+//! GEN 15 (directive §16, "Workspace Time Travel") builds `history()` on
+//! top of exactly this corpus — the saved snapshots are the only real,
+//! persisted historical record this project has, so "time travel" here
+//! means a timeline over what was actually saved, not a new capture
+//! mechanism. Same generation adds `Snapshot::lockfiles`/
+//! `SnapshotDiff::dependencies_changed`, the "dependency diff" directive
+//! §16 names — a content hash per well-known lockfile, saying *that*
+//! dependencies changed, never *what*.
 //!
 //! This is this project's first on-disk persistence — every prior
 //! generation's data has been query-fresh or in-memory-bounded (ADR-011:
@@ -78,6 +88,40 @@ pub struct Snapshot {
     pub components: Vec<ComponentSnapshot>,
     pub processes: Vec<ProcessSnapshot>,
     pub services: Vec<ServiceSnapshot>,
+    /// `(lockfile name, content hash)` for every well-known lockfile
+    /// (`LOCKFILES`) found at the workspace root, GEN 15. This is the
+    /// honest minimum for a "dependency diff": *whether* a lockfile's
+    /// content changed, not *what* changed inside it — parsing every
+    /// ecosystem's lockfile format is a real, separate, much bigger job
+    /// this generation doesn't take on (directive: "do not reinvent
+    /// package managers"). `#[serde(default)]` so snapshot files saved
+    /// before GEN 15 (no `lockfiles` key at all) still load.
+    #[serde(default)]
+    pub lockfiles: Vec<(String, String)>,
+}
+
+/// Well-known lockfile names checked at the workspace root. Not exhaustive
+/// of every ecosystem Orbit detects (GEN 2) — only ones with a real,
+/// conventional lockfile; `requirements.txt` (pip, no true lock semantics)
+/// is deliberately not included here, matching `orbit_workspace`'s own
+/// restraint about not treating unpinned files as authoritative.
+const LOCKFILES: &[&str] = &["Cargo.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "poetry.lock", "Pipfile.lock", "go.sum"];
+
+/// Hash (stdlib `DefaultHasher`, hex string — same non-cryptographic,
+/// filesystem-safe-uniqueness use `default_storage_dir` already makes) the
+/// content of every `LOCKFILES` entry actually present at `root`. A missing
+/// lockfile is simply absent from the result, not an error or a zero-hash
+/// placeholder — `diff` below treats presence-in-one-only as a real change.
+fn lockfile_hashes(root: &Path) -> Vec<(String, String)> {
+    LOCKFILES
+        .iter()
+        .filter_map(|name| {
+            let content = fs::read(root.join(name)).ok()?;
+            let mut hasher = DefaultHasher::new();
+            content.hash(&mut hasher);
+            Some((name.to_string(), format!("{:016x}", hasher.finish())))
+        })
+        .collect()
 }
 
 /// Gather a snapshot of `root` right now. Fails only if the workspace
@@ -115,6 +159,7 @@ pub fn create(root: &Path) -> io::Result<Snapshot> {
     };
 
     let taken_at_unix = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let lockfiles = lockfile_hashes(&canonical);
     Ok(Snapshot {
         id: taken_at_unix.to_string(),
         taken_at_unix,
@@ -124,6 +169,7 @@ pub fn create(root: &Path) -> io::Result<Snapshot> {
         components,
         processes,
         services,
+        lockfiles,
     })
 }
 
@@ -194,6 +240,11 @@ pub struct SnapshotDiff {
     pub processes_removed: Vec<String>,
     pub services_added: Vec<String>,
     pub services_removed: Vec<String>,
+    /// GEN 15: lockfile names (`LOCKFILES`) whose content hash differs
+    /// between the two snapshots, or whose presence differs (a lockfile
+    /// that exists in one snapshot but not the other counts as changed).
+    /// Says *that* dependencies changed, never *what* — see `Snapshot::lockfiles`.
+    pub dependencies_changed: Vec<String>,
 }
 
 /// Compare two snapshots — directive §15/GEN 10's actual milestone,
@@ -208,7 +259,51 @@ pub fn diff(a: &Snapshot, b: &Snapshot) -> SnapshotDiff {
     let (processes_added, processes_removed) = diff_by_key(&a.processes, &b.processes, |p| p.name.clone());
     let (services_added, services_removed) = diff_by_key(&a.services, &b.services, |s| format!("{}:{}", s.protocol, s.local_port));
 
-    SnapshotDiff { git_branch, git_commit, components_added, components_removed, processes_added, processes_removed, services_added, services_removed }
+    let a_locks: std::collections::HashMap<&str, &str> = a.lockfiles.iter().map(|(n, h)| (n.as_str(), h.as_str())).collect();
+    let b_locks: std::collections::HashMap<&str, &str> = b.lockfiles.iter().map(|(n, h)| (n.as_str(), h.as_str())).collect();
+    let mut dependencies_changed: Vec<String> =
+        LOCKFILES.iter().filter(|name| a_locks.get(*name) != b_locks.get(*name)).map(|s| s.to_string()).collect();
+    dependencies_changed.sort();
+
+    SnapshotDiff {
+        git_branch,
+        git_commit,
+        components_added,
+        components_removed,
+        processes_added,
+        processes_removed,
+        services_added,
+        services_removed,
+        dependencies_changed,
+    }
+}
+
+/// GEN 15 (directive §16, "Workspace Time Travel"): every saved snapshot
+/// for `dir`, oldest first, paired with a real `diff()` against the one
+/// before it — a timeline of *observed* changes, not an automatic capture
+/// mechanism (see the module doc comment: the only history that exists is
+/// what `snapshot create` was explicitly asked to save). No new comparison
+/// logic — `diff()` itself is unchanged, just called once per consecutive
+/// pair instead of once for an arbitrary pair the caller names. Zero or one
+/// saved snapshot produces zero entries (nothing to compare yet), not an
+/// error — the same "missing means nothing yet" contract `list_for_workspace`
+/// already established.
+pub fn history(dir: &Path) -> io::Result<Vec<SnapshotHistoryEntry>> {
+    let ids = list_for_workspace(dir)?;
+    let mut entries = Vec::new();
+    for pair in ids.windows(2) {
+        let a = load(dir, &pair[0])?;
+        let b = load(dir, &pair[1])?;
+        entries.push(SnapshotHistoryEntry { from_id: pair[0].clone(), to_id: pair[1].clone(), diff: diff(&a, &b) });
+    }
+    Ok(entries)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SnapshotHistoryEntry {
+    pub from_id: String,
+    pub to_id: String,
+    pub diff: SnapshotDiff,
 }
 
 /// Generic added/removed-by-key diff, reused for every comparable list in
@@ -600,5 +695,114 @@ mod tests {
         assert_eq!(program, "rustup");
         assert_eq!(args, &vec!["install".to_string(), "1.0.0".to_string()]);
         assert!(step.exact, "a full x.y.z version via rustup is a real bit-for-bit guarantee");
+    }
+
+    // --- GEN 15: lockfile hashing, dependency diff, history ---
+
+    #[test]
+    fn create_records_a_real_lockfile_hash_when_one_exists() {
+        let dir = temp_dir("lockfile-present");
+        fs::write(dir.join("Cargo.lock"), "# real lock content v1\n").unwrap();
+
+        let snapshot = create(&dir).unwrap();
+
+        assert!(snapshot.lockfiles.iter().any(|(name, _)| name == "Cargo.lock"));
+    }
+
+    #[test]
+    fn create_has_no_lockfile_entry_when_none_exist() {
+        let dir = temp_dir("lockfile-absent");
+        let snapshot = create(&dir).unwrap();
+        assert!(snapshot.lockfiles.is_empty());
+    }
+
+    #[test]
+    fn old_snapshot_json_without_a_lockfiles_field_still_loads() {
+        // Real GEN-10/11-era file shape: no "lockfiles" key at all.
+        let storage = temp_dir("backcompat-storage");
+        let old_json = r#"{
+            "id": "1700000000",
+            "taken_at_unix": 1700000000,
+            "workspace_root": "C:\\some\\project",
+            "git_branch": null,
+            "git_commit": null,
+            "components": [],
+            "processes": [],
+            "services": []
+        }"#;
+        fs::write(storage.join("1700000000.json"), old_json).unwrap();
+
+        let loaded = load(&storage, "1700000000").unwrap();
+
+        assert!(loaded.lockfiles.is_empty(), "#[serde(default)] must fill in an empty Vec for a pre-GEN-15 file");
+    }
+
+    #[test]
+    fn diff_detects_a_real_lockfile_content_change() {
+        let dir = temp_dir("lockfile-diff");
+        fs::write(dir.join("Cargo.lock"), "version 1\n").unwrap();
+        let before = create(&dir).unwrap();
+        fs::write(dir.join("Cargo.lock"), "version 2, real different content\n").unwrap();
+        let after = create(&dir).unwrap();
+
+        let d = diff(&before, &after);
+
+        assert_eq!(d.dependencies_changed, vec!["Cargo.lock".to_string()]);
+    }
+
+    #[test]
+    fn diff_of_identical_lockfile_content_reports_no_dependency_change() {
+        let dir = temp_dir("lockfile-same");
+        fs::write(dir.join("Cargo.lock"), "unchanged content\n").unwrap();
+        let a = create(&dir).unwrap();
+        let b = create(&dir).unwrap();
+
+        let d = diff(&a, &b);
+
+        assert!(d.dependencies_changed.is_empty());
+    }
+
+    #[test]
+    fn history_of_zero_or_one_snapshot_is_empty_not_an_error() {
+        let never_created = std::env::temp_dir().join(format!("orbit-gen15-never-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+        assert!(history(&never_created).unwrap().is_empty());
+
+        let dir = temp_dir("history-source-one");
+        let storage = temp_dir("history-storage-one");
+        let snapshot = create(&dir).unwrap();
+        save(&snapshot, &storage).unwrap();
+
+        assert!(history(&storage).unwrap().is_empty(), "one snapshot has nothing to compare against yet");
+    }
+
+    #[test]
+    fn history_walks_real_consecutive_snapshots_in_order() {
+        let dir = temp_dir("history-source");
+        let storage = temp_dir("history-storage");
+
+        let mut s1 = create(&dir).unwrap();
+        s1.id = "1000".to_string();
+        s1.git_branch = Some("main".to_string());
+        save(&s1, &storage).unwrap();
+
+        let mut s2 = create(&dir).unwrap();
+        s2.id = "2000".to_string();
+        s2.git_branch = Some("feature/x".to_string());
+        save(&s2, &storage).unwrap();
+
+        let mut s3 = create(&dir).unwrap();
+        s3.id = "3000".to_string();
+        s3.git_branch = Some("feature/x".to_string()); // unchanged from s2
+        save(&s3, &storage).unwrap();
+
+        let entries = history(&storage).unwrap();
+
+        assert_eq!(entries.len(), 2, "three snapshots produce two consecutive transitions");
+        assert_eq!(entries[0].from_id, "1000");
+        assert_eq!(entries[0].to_id, "2000");
+        assert_eq!(entries[0].diff.git_branch, Some((Some("main".to_string()), Some("feature/x".to_string()))));
+        assert_eq!(entries[1].from_id, "2000");
+        assert_eq!(entries[1].to_id, "3000");
+        assert!(entries[1].diff.git_branch.is_none(), "branch didn't change between s2 and s3");
     }
 }
