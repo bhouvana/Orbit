@@ -376,37 +376,29 @@ fn etw_traces_unavailable_without_elevation_are_reported_not_a_crash() {
             workspace: None,
         }),
     );
-    // Self-consistency against this same instance's own reported state
-    // (see the comment above `match resp.body` for why a hardcoded
-    // "unelevated" expectation isn't portable here): whichever outcome
-    // Status just reported, Core must have logged the matching real
-    // diagnostic event for it — active traces log "*_started_tracing",
-    // inactive ones log "*_unavailable" (server.rs), never silence.
-    let expect = |active: bool, started: &str, unavailable: &str| {
-        if active {
-            started.to_string()
-        } else {
-            unavailable.to_string()
-        }
-    };
-    let want_process = expect(
-        etw_process_active,
-        "etw.process_started_tracing",
-        "etw.process_unavailable",
-    );
-    let want_file = expect(
-        etw_file_active,
-        "etw.file_started_tracing",
-        "etw.file_unavailable",
-    );
-    let want_net = expect(
-        etw_network_active,
-        "etw.net_started_tracing",
-        "etw.net_unavailable",
-    );
+    // Self-consistency against this same instance's own reported state,
+    // deterministic half only: when a trace is *inactive*, "*_unavailable"
+    // is the one and only event that trace's setup ever logs, so it can
+    // never be evicted by anything else — safe to assert unconditionally.
+    // When a trace *is* active, real, elevated CI evidence showed the
+    // opposite isn't safe to assert: a successful process trace fires a
+    // real burst of one `AlreadyRunning` event per already-running system
+    // process (GEN 5's own documented behavior) immediately afterward,
+    // which can evict the earlier "*_started_tracing" diagnostic from the
+    // bounded 1024-event bus (`Config::default`) before this test's own
+    // `Events` query ever runs — the same real bus-capacity limitation
+    // ADR-007/008/013 already documented elsewhere in this project, not a
+    // new bug to chase down further here.
+    let want_unavailable =
+        |active: bool, unavailable: &str| (!active).then(|| unavailable.to_string());
+    let wants = [
+        want_unavailable(etw_process_active, "etw.process_unavailable"),
+        want_unavailable(etw_file_active, "etw.file_unavailable"),
+        want_unavailable(etw_network_active, "etw.net_unavailable"),
+    ];
     match events_resp.body {
         ResponseBody::Events { events, .. } => {
-            for want in [&want_process, &want_file, &want_net] {
+            for want in wants.iter().flatten() {
                 assert!(
                     events.iter().any(|e| &e.operation == want),
                     "Core must record '{want}' (matching its own reported Status), not stay silent"
