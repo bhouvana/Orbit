@@ -27,6 +27,7 @@ commands:\n  \
   memory [limit] [workspace-path]    processes sorted by working set, largest first\n  \
   cpu [limit] [workspace-path]       processes sorted by accumulated CPU time, largest first\n  \
   fs hotspots [workspace-path] [event-limit]   recent file create/delete events aggregated by path (elevated only)\n  \
+  net bandwidth [workspace-path] [event-limit] recent TCP send/receive events aggregated by pid, bytes sent/received (elevated only)\n  \
   net [workspace-path]\n  \
   env <path>\n  \
   services [workspace-path]\n  \
@@ -68,7 +69,14 @@ fn main() {
             None => Err("usage: orbit discover <path>".to_string()),
         },
         Some("ps") => send(RequestBody::ProcessList { workspace: args.next() }, json),
-        Some("net") => send(RequestBody::NetConnections { workspace: args.next() }, json),
+        Some("net") => match args.next().as_deref() {
+            Some("bandwidth") => {
+                let workspace = args.next();
+                let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(500);
+                net_bandwidth(workspace, limit)
+            }
+            other => send(RequestBody::NetConnections { workspace: other.map(String::from) }, json),
+        },
         Some("process") => match args.next().as_deref() {
             Some("tree") => process_tree(args.next()),
             Some("inspect") => match args.next().and_then(|s| s.parse::<u32>().ok()) {
@@ -853,6 +861,74 @@ fn fs_hotspots(workspace: Option<String>, limit: usize) -> Result<(), String> {
     println!("{:<8} PATH", "COUNT");
     for (path, count) in ranked.into_iter().take(20) {
         println!("{count:<8} {path}");
+    }
+    Ok(())
+}
+
+/// `orbit net bandwidth [workspace-path] [event-limit]` — real aggregation
+/// over the existing `Events` request, same precedent as `fs_hotspots`.
+/// Real, previously-untapped data (post-roadmap): `etw.net_data_sent`/
+/// `etw.net_data_received` events were already flowing through Core's
+/// existing network trace (GEN 7) — the trace's own keyword subscription
+/// always included them, they were just discarded before this addition
+/// (see `orbit_etw::NetworkEventKind::TcpDataSent`'s doc comment). Sums
+/// bytes per pid over whatever's currently in the bounded event buffer —
+/// a real, bounded window, not a cumulative "total since connection
+/// start" the way a dedicated bandwidth monitor might present it, same
+/// honest framing `fs_hotspots` already uses for its own window.
+fn net_bandwidth(workspace: Option<String>, limit: usize) -> Result<(), String> {
+    let events = match request(RequestBody::Events { limit, workspace })? {
+        ResponseBody::Events { events, stats } => {
+            if stats.dropped > 0 {
+                println!("(warning: {} event(s) dropped from the buffer before this query — counts below are a lower bound)", stats.dropped);
+            }
+            events
+        }
+        ResponseBody::Error { message } => {
+            eprintln!("orbit-core error: {message}");
+            std::process::exit(1);
+        }
+        other => return Err(format!("unexpected response: {other:?}")),
+    };
+
+    #[derive(Default)]
+    struct Totals {
+        sent: u64,
+        received: u64,
+    }
+    let mut by_pid: std::collections::HashMap<u32, Totals> = std::collections::HashMap::new();
+
+    for e in &events {
+        let sent = e.operation == "etw.net_data_sent";
+        let received = e.operation == "etw.net_data_received";
+        if !sent && !received {
+            continue;
+        }
+        let Some(pid) = e.pid else { continue };
+        let bytes: u64 = e
+            .detail
+            .as_deref()
+            .and_then(|d| d.split_whitespace().find_map(|tok| tok.strip_prefix("bytes=")))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let entry = by_pid.entry(pid).or_default();
+        if sent {
+            entry.sent += bytes;
+        } else {
+            entry.received += bytes;
+        }
+    }
+
+    if by_pid.is_empty() {
+        println!("no network data-transfer events in the current buffer (needs an elevated Core — see 'orbit status')");
+        return Ok(());
+    }
+
+    let mut ranked: Vec<(u32, Totals)> = by_pid.into_iter().collect();
+    ranked.sort_by_key(|(_, t)| std::cmp::Reverse(t.sent + t.received));
+    println!("{:<8} {:>12} {:>12}", "PID", "SENT (B)", "RECV (B)");
+    for (pid, t) in ranked {
+        println!("{:<8} {:>12} {:>12}", pid, t.sent, t.received);
     }
     Ok(())
 }

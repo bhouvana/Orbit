@@ -345,6 +345,35 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
                     ev.remote_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string())
                 ),
             ),
+            // Post-roadmap: event IDs 10/11 were already arriving through
+            // this same trace's existing keyword subscription — real
+            // parsing of a field that was previously discarded into
+            // `Other(10)`/`Other(11)`, not a new mechanism. See
+            // `NetworkEventKind::TcpDataSent`'s doc comment.
+            orbit_etw::NetworkEventKind::TcpDataSent => (
+                "etw.net_data_sent",
+                format!(
+                    "pid={} {}:{} -> {}:{} bytes={}",
+                    ev.pid,
+                    ev.local_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.local_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.remote_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.remote_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.bytes.map(|b| b.to_string()).unwrap_or_else(|| "?".to_string())
+                ),
+            ),
+            orbit_etw::NetworkEventKind::TcpDataReceived => (
+                "etw.net_data_received",
+                format!(
+                    "pid={} {}:{} -> {}:{} bytes={}",
+                    ev.pid,
+                    ev.local_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.local_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.remote_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.remote_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
+                    ev.bytes.map(|b| b.to_string()).unwrap_or_else(|| "?".to_string())
+                ),
+            ),
             orbit_etw::NetworkEventKind::Other(opcode) => ("etw.net_other", format!("pid={} opcode={opcode}", ev.pid)),
         };
         network_bus.emit(operation, Some(ev.pid), None, Some(detail));

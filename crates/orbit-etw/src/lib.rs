@@ -322,6 +322,18 @@ pub enum NetworkEventKind {
     TcpConnectAttempted,
     /// Event ID 13 — a TCP disconnect was issued.
     TcpDisconnectIssued,
+    /// Event ID 10 — real, previously-discarded finding (post-roadmap):
+    /// this event was already arriving through the existing
+    /// `KERNEL_NETWORK_KEYWORD_IPV4` subscription the whole time (event
+    /// IDs 10/11 share that same keyword per the published manifest —
+    /// verified against `github.com/repnz/etw-providers-docs`'s
+    /// `Microsoft-Windows-Kernel-Network.xml` before writing this, not
+    /// assumed) — just parsed into `Other(10)` and thrown away. No new
+    /// trace subscription needed, only real parsing of a field that was
+    /// already there.
+    TcpDataSent,
+    /// Event ID 11 — same real finding as `TcpDataSent`, the receive side.
+    TcpDataReceived,
     /// Any other Kernel-Network event ID that slips past the keyword
     /// filter — same diagnostic-safety-net role as `FileEventKind::Other`.
     Other(u16),
@@ -335,6 +347,12 @@ pub struct NetworkTraceEvent {
     pub local_port: Option<u16>,
     pub remote_addr: Option<IpAddr>,
     pub remote_port: Option<u16>,
+    /// Bytes transferred — only ever `Some` for `TcpDataSent`/
+    /// `TcpDataReceived` (the manifest's `size` field, `win:UInt32`,
+    /// verified against the same published manifest cited on
+    /// `NetworkEventKind::TcpDataSent`, not assumed). `None` for every
+    /// other event kind, which has no such field at all.
+    pub bytes: Option<u32>,
     pub timestamp: SystemTime,
 }
 
@@ -375,6 +393,8 @@ fn to_network_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Opt
     let kind = match record.event_id() {
         12 => NetworkEventKind::TcpConnectAttempted,
         13 => NetworkEventKind::TcpDisconnectIssued,
+        10 => NetworkEventKind::TcpDataSent,
+        11 => NetworkEventKind::TcpDataReceived,
         other => NetworkEventKind::Other(other),
     };
     let schema = schema_locator.event_schema(record).ok()?;
@@ -385,8 +405,9 @@ fn to_network_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Opt
     let remote_addr = parse_ipv4(&parser, "daddr");
     let local_port = parse_port(&parser, "sport");
     let remote_port = parse_port(&parser, "dport");
+    let bytes = matches!(kind, NetworkEventKind::TcpDataSent | NetworkEventKind::TcpDataReceived).then(|| parser.try_parse::<u32>("size").ok()).flatten();
 
-    Some(NetworkTraceEvent { kind, pid, local_addr, local_port, remote_addr, remote_port, timestamp: SystemTime::now() })
+    Some(NetworkTraceEvent { kind, pid, local_addr, local_port, remote_addr, remote_port, bytes, timestamp: SystemTime::now() })
 }
 
 /// TDH only formats a field as `IpAddr` when the schema declares an IPv4/v6
