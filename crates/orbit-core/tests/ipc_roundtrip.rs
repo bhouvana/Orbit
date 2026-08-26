@@ -147,6 +147,39 @@ fn workspace_discover_for_a_missing_path_is_an_error_response_not_a_crash() {
 }
 
 #[test]
+fn graph_reports_a_typed_workspace_node_plus_component_node_for_a_recognized_workspace() {
+    let name = unique_pipe_name("graph");
+    start_server(name.clone());
+    let dir = std::env::temp_dir().join(format!("orbit-graph-ipc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+
+    let resp = roundtrip(&name, Request::new(RequestBody::Graph { path: dir.display().to_string() }));
+    std::fs::remove_dir_all(&dir).ok();
+
+    match resp.body {
+        ResponseBody::Graph { graph } => {
+            assert!(matches!(graph.nodes[0], orbit_ipc::GraphNode::Workspace { .. }), "node 0 must be the workspace root");
+            let has_rust_component = graph.nodes.iter().any(|n| matches!(n, orbit_ipc::GraphNode::Component { kind, .. } if kind == "rust"));
+            assert!(has_rust_component, "expected a rust Component node, got {:?}", graph.nodes);
+            let has_root_edge = graph.edges.iter().any(|e| e.from == 0 && e.kind == "has_component");
+            assert!(has_root_edge, "expected a has_component edge from the root node, got {:?}", graph.edges);
+        }
+        other => panic!("expected Graph, got {other:?}"),
+    }
+}
+
+#[test]
+fn graph_for_a_missing_path_is_an_error_response_not_a_crash() {
+    let name = unique_pipe_name("graph-missing");
+    start_server(name.clone());
+
+    let resp = roundtrip(&name, Request::new(RequestBody::Graph { path: "Z:\\definitely-does-not-exist-8f3c1a".to_string() }));
+
+    assert!(matches!(resp.body, ResponseBody::Error { .. }));
+}
+
+#[test]
 fn process_list_includes_this_test_process() {
     let name = unique_pipe_name("ps");
     start_server(name.clone());
