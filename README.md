@@ -6,7 +6,7 @@ Orbit's thesis: a developer workspace — source, toolchain, processes, services
 
 ## Status: GEN 11 — Reproducible Workspaces
 
-GEN 0 (research, no code) through GEN 10 (workspace snapshots) are complete. GEN 11 adds `orbit snapshot reproduce <path> <id> [--apply]`: compares a saved snapshot's recorded toolchain version against the machine's current one and, for Rust (the one ecosystem with a real, verified manager here — `rustup`), offers the exact command to close the gap, labeled `(bit-for-bit — pinned exact release)` when it pins a full `major.minor.patch` version — printed by default, only executed with the explicit `--apply` flag, and always run by the CLI itself (never Core, to avoid a confused-deputy path if Core is running elevated). The bit-for-bit claim is scoped to the compiler binary itself, confirmed with a real `--apply` run, not the whole workspace (see [ADR-010](docs/adr/010-environment-reproduction.md)).
+GEN 0 (research, no code) through GEN 10 (workspace snapshots) are complete. GEN 11 adds `orbit snapshot reproduce <path> <id> [--apply]`: compares a saved snapshot's recorded toolchain version against the machine's current one and, for Rust (the one ecosystem with a real, verified manager here — `rustup`), offers the exact command to close the gap, labeled `(bit-for-bit — pinned exact release)` when it pins a full `major.minor.patch` version — printed by default, only executed with the explicit `--apply` flag, and always run by the CLI itself (never Core, to avoid a confused-deputy path if Core is running elevated). The bit-for-bit claim is scoped to the compiler binary itself, confirmed with a real `--apply` run. GEN 11 also adds `orbit snapshot image export/import <path> <out-file> [--apply]`: for a WSL-hosted workspace, wraps `wsl --export`/`--import` for a genuinely stronger guarantee — the whole distro filesystem, not just one toolchain (see [ADR-010](docs/adr/010-environment-reproduction.md)).
 
 ```
 cargo build --workspace
@@ -28,6 +28,8 @@ cargo test --workspace
 ./target/debug/orbit.exe snapshot diff <path> <id1> <id2> # what changed between two snapshots
 ./target/debug/orbit.exe snapshot reproduce <path> <id>          # report the gap vs. the current environment
 ./target/debug/orbit.exe snapshot reproduce <path> <id> --apply  # ...and actually run the suggested command(s)
+./target/debug/orbit.exe snapshot image export <path> <out-file>            # WSL-hosted workspace? full distro filesystem, bit-for-bit
+./target/debug/orbit.exe snapshot image import <file> <name> <location>     # restore it as a new distro
 ./target/debug/orbit.exe events               # what Core has done recently — live etw.process_*/etw.file_*/etw.net_* events if elevated
 ./target/debug/orbit.exe events 50 <path>     # only events whose pid belongs to a process under <path>
 ```
