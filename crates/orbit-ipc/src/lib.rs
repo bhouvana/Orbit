@@ -426,6 +426,50 @@ pub fn read_message<R: BufRead, T: DeserializeOwned>(mut r: R) -> io::Result<Opt
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
+/// A real ceiling on a single request line (GEN 17, directive §29/`docs/
+/// threat-model.md`'s IPC "Denial of service" row: "Bound message size...").
+/// Vastly larger than any real request this project has ever produced (GEN
+/// 14's biggest measured payload was a few KB) — exists only so a
+/// misbehaving or malicious same-user process's unterminated write hits a
+/// real limit instead of growing Core's memory without bound.
+pub const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024; // 16 MiB
+
+/// Bounded twin of `read_message`, used by `orbit-core`'s server side (the
+/// side actually exposed to another local process's input — see this
+/// function's own reasoning above `MAX_MESSAGE_BYTES`). Manually walks
+/// `fill_buf`/`consume` (the primitives `BufRead::read_line` itself is
+/// built on) instead of calling `read_line`, because `read_line` has no way
+/// to abort partway through an oversized, still-unterminated line.
+pub fn read_message_bounded<R: BufRead, T: DeserializeOwned>(mut r: R, max_bytes: usize) -> io::Result<Option<T>> {
+    let mut buf = Vec::new();
+    loop {
+        let chunk = r.fill_buf()?;
+        if chunk.is_empty() {
+            break; // clean EOF
+        }
+        match chunk.iter().position(|&b| b == b'\n') {
+            Some(pos) => {
+                buf.extend_from_slice(&chunk[..=pos]);
+                r.consume(pos + 1);
+                break;
+            }
+            None => {
+                let n = chunk.len();
+                if buf.len() + n > max_bytes {
+                    r.consume(n); // drain what's buffered; the connection is about to be dropped anyway
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, format!("request exceeds the {max_bytes}-byte message size limit")));
+                }
+                buf.extend_from_slice(chunk);
+                r.consume(n);
+            }
+        }
+    }
+    if buf.is_empty() {
+        return Ok(None);
+    }
+    serde_json::from_slice(&buf).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
 // GEN 16 (directive §29) tried a deadline-bounded variant of these two
 // functions here, built on `set_nonblocking` + a manual poll loop, after
 // finding that `set_recv_timeout`/`set_send_timeout` are hard `Unsupported`
@@ -440,3 +484,38 @@ pub fn read_message<R: BufRead, T: DeserializeOwned>(mut r: R) -> io::Result<Opt
 // thread-per-connection fix on the server side instead (`orbit-core`'s
 // `server::run`) — plain blocking `read_message`/`write_message`, unchanged,
 // remain correct and reliable. See `docs/adr/019-failure-and-recovery.md`.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn read_message_bounded_parses_a_real_message_under_the_limit() {
+        let cursor = Cursor::new(b"{\"version\":1,\"body\":\"Ping\"}\n".to_vec());
+        let msg: Option<Request> = read_message_bounded(cursor, 1024).unwrap();
+        assert!(matches!(msg, Some(Request { body: RequestBody::Ping, .. })));
+    }
+
+    #[test]
+    fn read_message_bounded_returns_none_on_clean_eof() {
+        let cursor = Cursor::new(Vec::<u8>::new());
+        let msg: Option<Request> = read_message_bounded(cursor, 1024).unwrap();
+        assert!(msg.is_none());
+    }
+
+    #[test]
+    fn read_message_bounded_rejects_an_unterminated_line_past_the_limit() {
+        let cursor = Cursor::new(vec![b'x'; 2048]); // no newline, well past a small limit
+        let result: io::Result<Option<Request>> = read_message_bounded(cursor, 1024);
+        assert!(result.is_err(), "an oversized, still-unterminated line must be rejected, not read forever");
+    }
+
+    #[test]
+    fn read_message_bounded_accepts_a_line_exactly_at_the_limit() {
+        let line = b"{\"version\":1,\"body\":\"Ping\"}\n".to_vec();
+        let cursor = Cursor::new(line.clone());
+        let msg: Option<Request> = read_message_bounded(cursor, line.len()).unwrap();
+        assert!(msg.is_some(), "a line whose total length equals the limit must still be accepted");
+    }
+}
