@@ -4,9 +4,9 @@ A system-level developer workspace platform for Windows.
 
 Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
 
-## Status: GEN 10 — Workspace Snapshots
+## Status: GEN 11 — Reproducible Workspaces
 
-GEN 0 (research, no code) through GEN 9 (environment engine) are complete. GEN 10 adds workspace snapshots — this project's first on-disk persistence — via a new `orbit-snapshot` crate: `orbit snapshot create <path>` captures workspace root, Git branch/commit, toolchain status, and this workspace's own processes/listening services into one JSON file; `list`/`show`/`diff` round it back out (see [ADR-009](docs/adr/009-snapshot-model.md)).
+GEN 0 (research, no code) through GEN 10 (workspace snapshots) are complete. GEN 11 adds `orbit snapshot reproduce <path> <id> [--apply]`: compares a saved snapshot's recorded toolchain version against the machine's current one and, for Rust (the one ecosystem with a real, verified manager here — `rustup`), offers the exact command to close the gap — printed by default, only executed with the explicit `--apply` flag, and always run by the CLI itself (never Core, to avoid a confused-deputy path if Core is running elevated). No bit-for-bit reproducibility claimed (see [ADR-010](docs/adr/010-environment-reproduction.md)).
 
 ```
 cargo build --workspace
@@ -26,6 +26,8 @@ cargo test --workspace
 ./target/debug/orbit.exe snapshot list <path>            # every snapshot id saved for <path>
 ./target/debug/orbit.exe snapshot show <path> <id>       # read one back
 ./target/debug/orbit.exe snapshot diff <path> <id1> <id2> # what changed between two snapshots
+./target/debug/orbit.exe snapshot reproduce <path> <id>          # report the gap vs. the current environment
+./target/debug/orbit.exe snapshot reproduce <path> <id> --apply  # ...and actually run the suggested command(s)
 ./target/debug/orbit.exe events               # what Core has done recently — live etw.process_*/etw.file_*/etw.net_* events if elevated
 ./target/debug/orbit.exe events 50 <path>     # only events whose pid belongs to a process under <path>
 ```

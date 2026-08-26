@@ -1,0 +1,62 @@
+# ADR-010 — Environment Reproduction (GEN 11)
+
+Status: accepted
+Generation: GEN 11
+Date: 2026-08-25
+
+## Problem
+
+GEN 10 can save what a workspace looked like and diff two saved states, but can't close the gap between a saved state and the machine's current one. Directive §15/§32 GEN 11 asks for exactly this: "build an environment reproduction system... do not reinvent package managers," with the explicit caution "do not claim bit-for-bit reproducibility unless the system can actually guarantee it."
+
+## Context
+
+This is the riskiest generation so far in one specific dimension: every prior generation only *observed*; this one can *act* on the developer's real machine. Directive §42 ("never experiment with destructive filesystem operations on production data") and §23 (confused-deputy prevention) both bear directly. `docs/threat-model.md`'s "Core ↔ Windows" boundary already established that Core can run elevated (ETW); this generation is the first time that fact has a *mutation* consequence to reason about, not just an observation one.
+
+## Options considered
+
+**Report-only vs. execute — asked the user explicitly** (a genuine §44 scope/security fork, not an ordinary implementation choice): a system that only prints the gap and a suggested command is safe but limited; one that can run real install commands is more useful but a real destructive-operation surface. **User chose: execute, gated behind an explicit `--apply` flag** — not silent, not a default, a deliberate act matching directive §42's spirit.
+
+**Where execution happens — CLI-side, not through Core.** Not asked — a direct, non-optional consequence of the confused-deputy constraint `docs/threat-model.md` already names, not a new architectural fork. If Core computed *and executed* a reproduction step, and Core happened to be running elevated (the ETW case), an unelevated CLI caller's `--apply` would cause an *elevated* process to run an install command on their behalf — exactly the "low-privilege client turns Orbit into a privilege-escalation primitive" scenario directive §23 forbids. Decision: Core only *computes* the plan (which command, which args) as inert data over IPC; the CLI — running at whatever privilege the developer actually invoked it with — is what calls `std::process::Command`. Core never shells out to install anything, elevated or not.
+
+**Which ecosystems get a real, executable command.** Directive: "do not reinvent package managers" — Orbit orchestrates an *already-installed* manager, never installs one itself. This dev machine has a real, working `rustup` (`rustup 1.29.0`, confirmed) and no `nvm`/`fnm`/`pyenv-win` for the other detected ecosystems. Rejected: generating commands for Node/Python/Go/Java/.NET version managers anyway, based on documentation of what those tools' CLIs look like. That would repeat exactly the mistake GEN 6's first classic-provider attempt made — trusting documentation over a real, verified environment — except here the cost of being wrong is a real command failing (or, worse, doing something unexpected) on a real developer machine, not just a wasted trace session. Only Rust/`rustup` is wired for real execution this generation; every other ecosystem's gap is still reported, just without a command, an honest scope cut stated in the plan rather than papered over with an untested guess.
+
+**Injection safety.** `std::process::Command::new(program).args(args)` (never `cmd /C "..."` or any shell string concatenation) was the only option seriously considered — a version string ending up in a shell command line is a real injection class; as a direct argv element via `Command`, it never is. Verified by construction, not by a sanitization pass on top of a shell call.
+
+## Decision
+
+`orbit-snapshot::reproduction_plan(snapshot, root)` compares each of a saved snapshot's recorded `actual_version` values against a *fresh* `orbit_workspace::environment()` read of the current machine, for the same component kind. A mismatch produces a `ReproductionStep { kind, snapshot_version, current_version, command }`; `command` is `Some(("rustup", ["install", version]))` only when `kind == "rust"` **and** a live probe (`rustup --version`, non-mutating) confirms `rustup` is actually on `PATH` right now — never assumed, never installed if missing. Everything else gets `command: None`.
+
+`RequestBody::SnapshotReproducePlan{path, id}` is read-only IPC — Core computes and returns the plan, executes nothing. `orbit snapshot reproduce <path> <id> [--apply]` on the CLI: without `--apply`, prints the plan only; with it, additionally runs each step's command via `std::process::Command`, printing what it ran and the real result, entirely inside the CLI process — Core is never involved in the execution step.
+
+## Implementation
+
+- `crates/orbit-snapshot/src/lib.rs` — `ReproductionStep`, `ReproductionPlan`, `reproduction_plan()`, `reproduction_command()`, `is_on_path()`, `full_version_key()`.
+- `crates/orbit-ipc/src/lib.rs` — `RequestBody::SnapshotReproducePlan`, `ResponseBody::SnapshotReproducePlan`, `ReproductionStepInfo` (command flattened to one `Vec<String>` — `[0]` is the program).
+- `crates/orbit-core/src/server.rs` — one read-only handler.
+- `crates/orbit-cli/src/main.rs` — `orbit snapshot reproduce`; `reproduce()` does the actual execution (only place in this codebase the CLI runs a subprocess); `request()` extracted from `send()` so `reproduce` can inspect the structured response instead of only printing it.
+
+## Verification
+
+`cargo test --workspace`: 95 tests (up from 87), all pass. Real, not mocked: `is_on_path_finds_the_real_rustup_on_this_dev_machine` and `reproduction_command_offers_rustup_install_for_a_real_version_mismatch` check this machine's actual `rustup`; `reproduction_plan_is_empty_when_the_snapshot_already_matches_the_live_environment` confirms a snapshot taken against the live environment shows zero drift (a real snapshot, not a fixture); `reproduction_plan_offers_a_real_rustup_command_for_a_deliberate_version_mismatch` and the IPC-level `snapshot_reproduce_plan_offers_a_real_rustup_command_over_ipc` force a real, verifiable gap (a snapshot edited to record a version this machine doesn't have) and confirm the exact real command produced.
+
+Real binaries against this repo, unelevated, report-only: `orbit snapshot create .` → `orbit snapshot reproduce . <id>` on an unmodified snapshot correctly reported "already matches the snapshot"; the same snapshot file, hand-edited to record `rustc 1.75.0` instead of the real `1.96.0`, correctly reproduced with `rust: snapshot had rustc 1.75.0 ..., you have rustc 1.96.0 ...` and `suggested: rustup install 1.75.0`. **`--apply` was deliberately not exercised against this developer's real toolchain as part of this verification** — the code path is fully covered by the automated tests above (real `rustup` detection, real command construction), and actually running `rustup install` would mutate the real machine's installed toolchains, a real side effect not necessary to prove the mechanism works; left for the user to trigger deliberately if and when they want to.
+
+## Performance implications
+
+Not measured; not a hot path — `reproduction_plan()` runs one `discover()` + `environment()` (GEN 9's existing per-invocation cost) per explicit `orbit snapshot reproduce` call.
+
+## Security implications
+
+**The first generation where a CLI invocation can mutate the developer's machine beyond `%LOCALAPPDATA%\Orbit\`** — `docs/threat-model.md` updated accordingly. The confused-deputy risk (Core executing on behalf of an unelevated caller) is closed by design (Core never executes, only computes — see Decision), not mitigated after the fact. No new privilege is required or granted: `--apply` runs at exactly the invoking user's own privilege, the same as if they'd typed `rustup install 1.75.0` themselves — Orbit adds convenience, not capability. No shell-injection surface (`Command::new` + `args`, never a shell). Orbit never installs a version manager itself, only orchestrates one already present — bounds the blast radius of a wrong command to "a real, well-known tool's own documented `install` behavior," not "arbitrary code Orbit constructed."
+
+## Failure modes
+
+`reproduction_plan()` fails only if the workspace can't be canonicalized/discovered — verified by `snapshot_reproduce_plan_for_an_unknown_id_is_an_error_response_not_a_crash`. `is_on_path` failing (binary missing, or present but erroring) → `reproduction_command` returns `None`, the step shows with no command, never a panic. `--apply` execution: `Command::status()` returning a non-zero exit or `Err` (binary vanished between the plan and the run, permissions, ...) is printed per-step and does **not** abort the remaining steps — one failed reproduction step shouldn't hide the results of the others, same "one bad element doesn't take the whole operation down" pattern used everywhere else in this codebase.
+
+## Alternatives rejected
+
+See "Options considered."
+
+## Limitations
+
+**No claim of bit-for-bit reproducibility, anywhere** — `rustup install` only guarantees the compiler version matches; dependency versions, OS state, and everything else a real environment includes are untouched by this generation, and neither the CLI output nor this document imply otherwise (directive §41). Node/Python/Go/Java/.NET gaps are reported but never get an executable command — no verifiable manager on this machine (see Options considered); revisit per-ecosystem only when a real, testable manager is available to verify against, not by guessing at `nvm`/`pyenv-win` command syntax from documentation. No package/dependency-level reproduction (lockfile pinning) — a materially bigger, separate undertaking. No interactive confirmation beyond `--apply` itself — consistent with this CLI's scriptable style elsewhere, and the flag itself is already the deliberate act. No cross-machine reproduction guarantee — this closes the gap between a snapshot and *the same machine's* current state only.
