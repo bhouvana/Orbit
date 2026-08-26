@@ -55,16 +55,33 @@ fn main() {
                 }
                 _ => Err("usage: orbit snapshot reproduce <path> <id> [--apply]".to_string()),
             },
-            _ => Err("usage: orbit snapshot <create|list|show|diff|reproduce> <path> [id ...]".to_string()),
+            Some("image") => match args.next().as_deref() {
+                Some("export") => match (args.next(), args.next()) {
+                    (Some(path), Some(out_file)) => {
+                        let apply = args.next().as_deref() == Some("--apply");
+                        image_export(path, out_file, apply)
+                    }
+                    _ => Err("usage: orbit snapshot image export <path> <out-file> [--apply]".to_string()),
+                },
+                Some("import") => match (args.next(), args.next(), args.next()) {
+                    (Some(in_file), Some(distro_name), Some(install_location)) => {
+                        let apply = args.next().as_deref() == Some("--apply");
+                        image_import(in_file, distro_name, install_location, apply)
+                    }
+                    _ => Err("usage: orbit snapshot image import <in-file> <distro-name> <install-location> [--apply]".to_string()),
+                },
+                _ => Err("usage: orbit snapshot image <export|import> ...".to_string()),
+            },
+            _ => Err("usage: orbit snapshot <create|list|show|diff|reproduce|image> <path> [id ...]".to_string()),
         },
         Some("events") => {
             let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(20);
             send(RequestBody::Events { limit, workspace: args.next() })
         }
         Some(other) => Err(format!(
-            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | env <path> | services [workspace-path] | snapshot <create|list|show|diff|reproduce> | events [limit] [workspace-path]"
+            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | env <path> | services [workspace-path] | snapshot <create|list|show|diff|reproduce|image> | events [limit] [workspace-path]"
         )),
-        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|env <path>|services [workspace-path]|snapshot <create|list|show|diff|reproduce>|events [limit] [workspace-path]>".to_string()),
+        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|env <path>|services [workspace-path]|snapshot <create|list|show|diff|reproduce|image>|events [limit] [workspace-path]>".to_string()),
     };
 
     if let Err(message) = result {
@@ -135,17 +152,82 @@ fn reproduce(path: String, id: String, apply: bool) -> Result<(), String> {
             println!("skipping {}: no command available", step.kind);
             continue;
         };
-        println!("running: {}", cmd.join(" "));
-        // Never a shell (Command::new + args, not "cmd /C ..."): the
-        // version string in `cmd` is an argv element, not interpolated
-        // text, so there is no injection surface here.
-        match std::process::Command::new(&cmd[0]).args(&cmd[1..]).status() {
-            Ok(status) if status.success() => println!("  ok"),
-            Ok(status) => println!("  failed: {status}"),
-            Err(e) => println!("  could not run '{}': {e}", cmd[0]),
-        }
+        run_command(cmd);
     }
     Ok(())
+}
+
+/// `orbit snapshot image export <path> <out-file> [--apply]`. Real
+/// bit-for-bit guarantee, stronger than `reproduce`'s toolchain-only one:
+/// the entire filesystem of the WSL distro `path` lives in, when it does
+/// (see `orbit_snapshot`'s image-export module doc for why Docker image
+/// capture is a real, deliberately deferred sibling, not built here).
+fn image_export(path: String, out_file: String, apply: bool) -> Result<(), String> {
+    let (distro, command) = match request(RequestBody::SnapshotImageExportPlan { path, out_file })? {
+        ResponseBody::SnapshotImageExportPlan { distro, command } => (distro, command),
+        ResponseBody::Error { message } => {
+            eprintln!("orbit-core error: {message}");
+            std::process::exit(1);
+        }
+        other => return Err(format!("unexpected response: {other:?}")),
+    };
+    let Some(distro) = distro else {
+        println!(r"this workspace isn't WSL-hosted (root isn't under \\wsl$\<distro>\... or \\wsl.localhost\<distro>\...) — nothing to export.");
+        return Ok(());
+    };
+    let Some(cmd) = command else {
+        println!("workspace lives in WSL distro '{distro}', but wsl.exe wasn't found on PATH — cannot export.");
+        return Ok(());
+    };
+    println!("workspace lives in WSL distro '{distro}'.");
+    println!("suggested: {} (bit-for-bit — full distro filesystem)", cmd.join(" "));
+    if !apply {
+        println!("\nrun again with --apply to actually run this command.");
+        return Ok(());
+    }
+    println!();
+    run_command(&cmd);
+    Ok(())
+}
+
+/// `orbit snapshot image import <in-file> <distro-name> <install-location> [--apply]`.
+/// Restores a tar `image export` produced as a brand-new distro — doesn't
+/// touch or need an existing workspace, so unlike every other `snapshot`
+/// subcommand this one takes no workspace path.
+fn image_import(in_file: String, distro_name: String, install_location: String, apply: bool) -> Result<(), String> {
+    let command = match request(RequestBody::SnapshotImageImportPlan { in_file, distro_name, install_location })? {
+        ResponseBody::SnapshotImageImportPlan { command } => command,
+        ResponseBody::Error { message } => {
+            eprintln!("orbit-core error: {message}");
+            std::process::exit(1);
+        }
+        other => return Err(format!("unexpected response: {other:?}")),
+    };
+    let Some(cmd) = command else {
+        println!("wsl.exe wasn't found on PATH — cannot import.");
+        return Ok(());
+    };
+    println!("suggested: {}", cmd.join(" "));
+    if !apply {
+        println!("\nrun again with --apply to actually run this command.");
+        return Ok(());
+    }
+    println!();
+    run_command(&cmd);
+    Ok(())
+}
+
+/// Runs one already-planned command and prints the real result. Never a
+/// shell (`Command::new` + `args`, not `cmd /C ...`): any user-influenced
+/// text in `cmd` (a version, a path) is an argv element, never
+/// shell-interpolated text, so there is no injection surface here.
+fn run_command(cmd: &[String]) {
+    println!("running: {}", cmd.join(" "));
+    match std::process::Command::new(&cmd[0]).args(&cmd[1..]).status() {
+        Ok(status) if status.success() => println!("  ok"),
+        Ok(status) => println!("  failed: {status}"),
+        Err(e) => println!("  could not run '{}': {e}", cmd[0]),
+    }
 }
 
 fn print(body: ResponseBody) {
@@ -237,6 +319,13 @@ fn print(body: ResponseBody) {
         }
         ResponseBody::SnapshotShown { snapshot } => print_snapshot(&snapshot),
         ResponseBody::SnapshotReproducePlan { steps } => print_reproduction_steps(&steps),
+        ResponseBody::SnapshotImageExportPlan { distro, command } => {
+            println!("distro: {}", distro.as_deref().unwrap_or("(not WSL-hosted)"));
+            println!("command: {}", command.map(|c| c.join(" ")).unwrap_or_else(|| "(none available)".to_string()));
+        }
+        ResponseBody::SnapshotImageImportPlan { command } => {
+            println!("command: {}", command.map(|c| c.join(" ")).unwrap_or_else(|| "(none available)".to_string()));
+        }
         ResponseBody::SnapshotDiffed { diff } => {
             fn print_change(label: &str, change: &Option<(Option<String>, Option<String>)>) {
                 match change {
