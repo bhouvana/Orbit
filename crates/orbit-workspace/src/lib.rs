@@ -141,6 +141,41 @@ fn git_component(git_path: &Path, file_type: &fs::FileType) -> Component {
     Component { kind: ComponentKind::Git, evidence: PathBuf::from(".git"), detail }
 }
 
+/// Resolve the current commit hash — directive §15's "source revision,"
+/// the first thing a GEN 10 snapshot wants to capture. Same no-shellout
+/// style as `git_component`'s branch reading. Handles the two common
+/// cases: a normal branch (`.git/HEAD` → `ref: refs/heads/<branch>` →
+/// `.git/refs/heads/<branch>`, with a `.git/packed-refs` fallback for a
+/// branch that's been packed, e.g. after `git gc`) and a detached `HEAD`
+/// (the 40-hex SHA sitting directly in `.git/HEAD`). Returns `None` for a
+/// worktree/submodule `.git` *file* pointer — same known gap
+/// `git_component`'s branch detail already has for that case (the file's
+/// content is `gitdir: <path>`, not a ref), not a new limitation.
+pub fn git_commit(root: &Path) -> Option<String> {
+    let git_dir = root.join(".git");
+    if !git_dir.is_dir() {
+        return None;
+    }
+    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+
+    if let Some(branch) = head.strip_prefix("ref: refs/heads/") {
+        if let Ok(sha) = fs::read_to_string(git_dir.join("refs").join("heads").join(branch)) {
+            return Some(sha.trim().to_string());
+        }
+        let packed = fs::read_to_string(git_dir.join("packed-refs")).ok()?;
+        let want = format!("refs/heads/{branch}");
+        return packed.lines().find_map(|line| {
+            let mut parts = line.split_whitespace();
+            let sha = parts.next()?;
+            (parts.next()? == want).then(|| sha.to_string())
+        });
+    }
+
+    // Detached HEAD: the SHA sits directly in the file.
+    (head.len() == 40 && head.chars().all(|c| c.is_ascii_hexdigit())).then(|| head.to_string())
+}
+
 /// A workspace living on a WSL-mounted path (`\\wsl$\<distro>\...` /
 /// `\\wsl.localhost\<distro>\...` from the Windows side, or under a WSL host
 /// when Orbit itself runs inside WSL) is worth flagging — directive §9/§32
@@ -380,6 +415,45 @@ mod tests {
         let git = graph.components.iter().find(|c| c.kind == ComponentKind::Git).unwrap();
 
         assert_eq!(git.detail.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn git_commit_resolves_a_loose_branch_ref() {
+        let dir = temp_dir("commit-loose");
+        let git_dir = dir.join(".git");
+        fs::create_dir_all(git_dir.join("refs").join("heads")).unwrap();
+        fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(git_dir.join("refs").join("heads").join("main"), "abc123def456abc123def456abc123def456abc\n").unwrap();
+
+        assert_eq!(git_commit(&dir).as_deref(), Some("abc123def456abc123def456abc123def456abc"));
+    }
+
+    #[test]
+    fn git_commit_falls_back_to_packed_refs() {
+        let dir = temp_dir("commit-packed");
+        let git_dir = dir.join(".git");
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        // No loose refs/heads/main file — only packed-refs, the state after `git gc`.
+        fs::write(git_dir.join("packed-refs"), "# pack-refs with: peeled fully-peeled sorted\ndeadbeefdeadbeefdeadbeefdeadbeefdeadbeef refs/heads/main\n").unwrap();
+
+        assert_eq!(git_commit(&dir).as_deref(), Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"));
+    }
+
+    #[test]
+    fn git_commit_resolves_a_detached_head() {
+        let dir = temp_dir("commit-detached");
+        let git_dir = dir.join(".git");
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::write(git_dir.join("HEAD"), "1234567812345678123456781234567812345678\n").unwrap();
+
+        assert_eq!(git_commit(&dir).as_deref(), Some("1234567812345678123456781234567812345678"));
+    }
+
+    #[test]
+    fn git_commit_is_none_without_a_git_directory() {
+        let dir = temp_dir("commit-none");
+        assert_eq!(git_commit(&dir), None);
     }
 
     #[test]
