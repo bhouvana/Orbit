@@ -1,0 +1,16 @@
+[package]
+name = "orbit-bench"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "orbit-bench"
+path = "src/main.rs"
+
+[dependencies]
+orbit-ipc = { path = "../../crates/orbit-ipc" }
+orbit-workspace = { path = "../../crates/orbit-workspace" }
+orbit-process = { path = "../../crates/orbit-process" }
+orbit-snapshot = { path = "../../crates/orbit-snapshot" }
+orbit-events = { path = "../../crates/orbit-events" }
+interprocess = "2"
