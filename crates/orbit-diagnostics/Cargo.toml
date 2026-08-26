@@ -1,0 +1,11 @@
+[package]
+name = "orbit-diagnostics"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "orbit_diagnostics"
+path = "src/lib.rs"
+
+[dependencies]
+orbit-events = { path = "../orbit-events" }
