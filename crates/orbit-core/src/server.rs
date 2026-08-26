@@ -22,12 +22,27 @@
 
 use crate::config::Config;
 use crate::workspace::Workspace;
-use interprocess::local_socket::{
-    traits::ListenerExt,
-    GenericNamespaced, ListenerOptions, Stream, ToNsName,
-};
+// GEN 17 (directive §29/§32, Security Hardening): the cross-platform
+// `interprocess::local_socket` listener API used through GEN 16 has no way
+// to set a security descriptor on the pipe it creates — that field exists
+// on the struct but isn't exposed by any public setter (checked directly
+// against `interprocess` 2.4.3's own source). Windows's own default, for a
+// pipe created with no explicit security descriptor, is real and
+// documented, not assumed: "grant full control to the LocalSystem account,
+// administrators, and the creator owner. They also grant read access to
+// members of the Everyone group and the anonymous account" (Microsoft
+// Learn, CreateNamedPipeW). That's a real information-disclosure gap this
+// project's own `docs/threat-model.md` already named as a GEN 1 design
+// requirement ("Default IPC endpoint scoped to the current user session
+// only") and never actually closed until now. The Windows-native
+// `os::windows::named_pipe` API *does* expose a real setter, so the
+// listener is built with it instead — the wire protocol and client side
+// (`orbit-cli`, still `local_socket::Stream::connect`) are unaffected,
+// since both APIs create/open the exact same kind of OS object.
+use interprocess::os::windows::named_pipe::{pipe_mode, DuplexPipeStream, PipeListenerOptions};
+use interprocess::os::windows::security_descriptor::SecurityDescriptor;
 use orbit_events::EventBus;
-use orbit_ipc::{read_message, write_message, Request, RequestBody, Response, ResponseBody, PROTOCOL_VERSION};
+use orbit_ipc::{read_message_bounded, write_message, Request, RequestBody, Response, ResponseBody, MAX_MESSAGE_BYTES, PROTOCOL_VERSION};
 use std::collections::{HashMap, VecDeque};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -182,11 +197,37 @@ fn filtered_events(state: &ServerState, limit: usize, workspace: &Option<String>
         .collect()
 }
 
+/// The pipe's DACL (GEN 17): full control to the real owner (`OW`, "Owner
+/// Rights" — resolves to whoever actually owns this specific pipe object,
+/// i.e. the user Core is running as, not a static template SID), to Local
+/// System (`SY`), and to Built-in Administrators (`BA`). Deliberately
+/// **not** present: Everyone (`WD`), Authenticated Users (`AU`), or
+/// anonymous — the Windows default this replaces grants Everyone and
+/// anonymous real access, which is exactly the gap this fixes. SID string
+/// constants verified against Microsoft Learn's "SID Strings" reference,
+/// not assumed from memory.
+const PIPE_DACL_SDDL: &str = "D:(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)";
+
+/// The connection type `handle_connection` and `ServerState`-adjacent code
+/// works with — a duplex, byte-mode named pipe stream from the Windows-
+/// native listener API (see this module's doc comment for why that's used
+/// instead of the cross-platform `local_socket` listener).
+type Conn = DuplexPipeStream<pipe_mode::Bytes>;
+
 /// Run the IPC server on `pipe_name`. Blocks forever, accepting connections
 /// one at a time, until the process is killed.
 pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
-    let name = pipe_name.to_ns_name::<GenericNamespaced>()?;
-    let listener = ListenerOptions::new().name(name).create_sync()?;
+    // `PipeListenerOptions::path` needs the full `\\.\pipe\...` form —
+    // unlike `local_socket`'s `GenericNamespaced`, this lower-level API
+    // does not add the prefix itself (its own doc comment says so).
+    let path = format!(r"\\.\pipe\{pipe_name}");
+    let sddl = widestring::U16CString::from_str(PIPE_DACL_SDDL).expect("PIPE_DACL_SDDL is a fixed, valid SDDL string with no interior NUL");
+    let security_descriptor = SecurityDescriptor::deserialize(&sddl)?;
+    let listener = PipeListenerOptions::new()
+        .path(path)
+        .mode(interprocess::os::windows::named_pipe::PipeMode::Bytes)
+        .security_descriptor(Some(security_descriptor))
+        .create_duplex::<pipe_mode::Bytes>()?;
     // `Arc` because, as of GEN 5, `bus` is genuinely shared across threads:
     // the accept loop below, plus the ETW callback thread(s) `ferrisetw`
     // spawns internally for each trace (see ADR-006/ADR-007). `EventBus` is
@@ -340,9 +381,9 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
     Ok(())
 }
 
-fn handle_connection(conn: Stream, state: &ServerState) {
+fn handle_connection(conn: Conn, state: &ServerState) {
     let mut reader = BufReader::new(conn);
-    let outcome: std::io::Result<Option<Request>> = read_message(&mut reader);
+    let outcome: std::io::Result<Option<Request>> = read_message_bounded(&mut reader, MAX_MESSAGE_BYTES);
     // Hand the connection back for writing. Any bytes still buffered beyond
     // the one line we read are dropped — GEN 1 is one request per
     // connection, so there's nothing pipelined behind it to lose.
