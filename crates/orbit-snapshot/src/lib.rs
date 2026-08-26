@@ -1,9 +1,9 @@
 //! Workspace Snapshots (directive §15, GEN 10): capture a point-in-time
 //! picture of a workspace's declared and observed state, persist it,
-//! compare two of them. **Not** reproduction (GEN 11's job, explicitly
-//! separate) and **not** automatic historical tracking across the event
-//! corpus (GEN 15's separate, bigger job) — an explicit "what does this
-//! workspace look like right now," saved when asked, compared when asked.
+//! compare two of them. **Not** automatic historical tracking across the
+//! event corpus (GEN 15's separate, bigger job) — an explicit "what does
+//! this workspace look like right now," saved when asked, compared when
+//! asked.
 //!
 //! This is this project's first on-disk persistence — every prior
 //! generation's data has been query-fresh or in-memory-bounded (ADR-011:
@@ -17,6 +17,18 @@
 //! variable *values* (nothing opts in this generation), file contents,
 //! full process command lines — same redaction stance ADR-006 already
 //! established for ETW process events.
+//!
+//! GEN 11 (directive §15/§32, ADR-010) adds `reproduction_plan()`:
+//! comparing a saved snapshot against the *current* live environment and,
+//! only for an ecosystem with a real manager already confirmed on `PATH`,
+//! producing the exact command to close the gap. This crate only ever
+//! *computes* the plan as data — it never executes anything itself. That
+//! split matters: Core may run elevated (ETW), and executing here would
+//! let an elevated Core act on behalf of an unelevated CLI caller (the
+//! confused-deputy problem `docs/threat-model.md` already names). The CLI,
+//! running at whatever privilege actually invoked it, is what runs a
+//! step's command, using nothing but `std::process::Command` — see
+//! `orbit-cli`.
 
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -217,6 +229,99 @@ fn diff_by_key<T, K: Eq + Hash + Clone + Ord>(a: &[T], b: &[T], key: impl Fn(&T)
     (added, removed)
 }
 
+// --- Environment reproduction (GEN 11) ---
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReproductionStep {
+    pub kind: String,
+    /// The toolchain version this snapshot recorded as actually installed
+    /// when it was taken.
+    pub snapshot_version: Option<String>,
+    /// What's actually installed right now, read fresh — not the
+    /// snapshot's `declared_version`, which is what the workspace *asks
+    /// for*, not what changed.
+    pub current_version: Option<String>,
+    /// `Some((program, args))` only when a real, already-installed manager
+    /// was confirmed on `PATH` for this ecosystem — never a guessed-at or
+    /// auto-installed one. `program`/`args` are passed straight to
+    /// `std::process::Command::new(program).args(args)` by the caller,
+    /// never through a shell, so there is no injection surface even though
+    /// a version string ends up in an argv slot.
+    pub command: Option<(String, Vec<String>)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ReproductionPlan {
+    /// Only components whose recorded and current versions actually
+    /// differ — a component that already matches produces no step.
+    pub steps: Vec<ReproductionStep>,
+}
+
+/// Compare `snapshot` against `root`'s current live environment
+/// (`orbit_workspace::environment()`, read fresh — not the snapshot's own
+/// recorded data) and produce the gap. **Computes only — never executes
+/// anything itself**; see the module doc comment for why that split is
+/// load-bearing, not stylistic.
+pub fn reproduction_plan(snapshot: &Snapshot, root: &Path) -> io::Result<ReproductionPlan> {
+    let canonical = root.canonicalize()?;
+    let graph = orbit_workspace::discover(&canonical)?;
+    let live = orbit_workspace::environment(&graph);
+
+    let steps = snapshot
+        .components
+        .iter()
+        .filter_map(|c| {
+            let current_version = live.iter().find(|l| l.kind.as_str() == c.kind).and_then(|l| l.actual.clone());
+            (c.actual_version != current_version).then(|| {
+                let command = reproduction_command(&c.kind, c.actual_version.as_deref());
+                ReproductionStep { kind: c.kind.clone(), snapshot_version: c.actual_version.clone(), current_version, command }
+            })
+        })
+        .collect();
+
+    Ok(ReproductionPlan { steps })
+}
+
+/// A known-safe command to reproduce `target_version` for `kind`, only if
+/// a real manager for it is already confirmed present on this machine's
+/// `PATH` right now. Orbit never installs a version manager itself —
+/// directive's "do not reinvent package managers," applied to safety as
+/// much as to avoiding duplicate code. Only Rust/`rustup` is wired this
+/// generation: verified for real against this dev machine's actual
+/// `rustup`, not assumed from documentation. Every other ecosystem
+/// (Node/Python/Go/Java/.NET) has no manager this environment can confirm
+/// (`nvm`/`fnm`/`pyenv-win`/...), so none is guessed at — `None` here, the
+/// gap still shows in `ReproductionStep`, just without an executable
+/// command (see `docs/adr/010-environment-reproduction.md`).
+fn reproduction_command(kind: &str, target_version: Option<&str>) -> Option<(String, Vec<String>)> {
+    if kind != "rust" {
+        return None;
+    }
+    let version = full_version_key(target_version?)?;
+    is_on_path("rustup").then(|| ("rustup".to_string(), vec!["install".to_string(), version]))
+}
+
+/// A real, cheap, non-mutating presence probe — the program's own
+/// `--version` (every manager this function will ever check supports it),
+/// never a shell, never a guess based on a well-known install path (which
+/// would be wrong the moment someone installs it somewhere else).
+fn is_on_path(program: &str) -> bool {
+    std::process::Command::new(program).arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
+/// Extract the full dotted numeric version from a free-form string (e.g.
+/// `"rustc 1.75.0 (...)"` → `"1.75.0"`) — unlike
+/// `orbit_workspace`'s own `version_key` (deliberately capped at
+/// major.minor for its display/comparison purpose), a reproduction command
+/// wants the precise version a real installer expects.
+fn full_version_key(raw: &str) -> Option<String> {
+    let start = raw.find(|c: char| c.is_ascii_digit())?;
+    let rest = &raw[start..];
+    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
+    let token = rest[..end].trim_end_matches('.');
+    (!token.is_empty()).then(|| token.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,5 +426,64 @@ mod tests {
         let d = diff(&a, &b);
 
         assert_eq!(d.git_branch, Some((Some("main".to_string()), Some("feature/x".to_string()))));
+    }
+
+    #[test]
+    fn full_version_key_extracts_the_precise_version() {
+        assert_eq!(full_version_key("rustc 1.75.0 (...)").as_deref(), Some("1.75.0"));
+        assert_eq!(full_version_key("no digits here"), None);
+    }
+
+    #[test]
+    fn is_on_path_finds_the_real_rustup_on_this_dev_machine() {
+        // Not mocked: this dev machine really has rustup, confirmed
+        // separately (`rustup --version` → `rustup 1.29.0`) before this
+        // generation's design committed to it as the one verified manager.
+        assert!(is_on_path("rustup"), "rustup must be found on a machine known to have it");
+        assert!(!is_on_path("orbit-gen11-definitely-not-a-real-binary-8f3c1a"));
+    }
+
+    #[test]
+    fn reproduction_command_offers_rustup_install_for_a_real_version_mismatch() {
+        let (program, args) = reproduction_command("rust", Some("rustc 1.75.0 (f6e511eec 2024-10-15)")).expect("rustup is really on this machine's PATH");
+        assert_eq!(program, "rustup");
+        assert_eq!(args, vec!["install".to_string(), "1.75.0".to_string()]);
+    }
+
+    #[test]
+    fn reproduction_command_is_none_for_an_ecosystem_with_no_verified_manager() {
+        assert_eq!(reproduction_command("node", Some("v20.11.0")), None);
+    }
+
+    #[test]
+    fn reproduction_plan_is_empty_when_the_snapshot_already_matches_the_live_environment() {
+        let dir = temp_dir("repro-match");
+        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        let snapshot = create(&dir).unwrap(); // records this machine's real, current rustc version
+
+        let plan = reproduction_plan(&snapshot, &dir).unwrap();
+
+        assert!(plan.steps.is_empty(), "a snapshot taken against the current live environment must show no drift");
+    }
+
+    #[test]
+    fn reproduction_plan_offers_a_real_rustup_command_for_a_deliberate_version_mismatch() {
+        let dir = temp_dir("repro-mismatch");
+        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        let mut snapshot = create(&dir).unwrap();
+        // Deliberately record a version this machine does NOT actually
+        // have, to force a real, verifiable gap.
+        for c in &mut snapshot.components {
+            if c.kind == "rust" {
+                c.actual_version = Some("rustc 1.0.0 (definitely-not-installed)".to_string());
+            }
+        }
+
+        let plan = reproduction_plan(&snapshot, &dir).unwrap();
+
+        let step = plan.steps.iter().find(|s| s.kind == "rust").expect("a real version mismatch must produce a step");
+        let (program, args) = step.command.as_ref().expect("rustup is really on this machine's PATH");
+        assert_eq!(program, "rustup");
+        assert_eq!(args, &vec!["install".to_string(), "1.0.0".to_string()]);
     }
 }
