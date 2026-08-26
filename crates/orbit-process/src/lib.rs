@@ -24,12 +24,13 @@ use windows::Win32::NetworkManagement::IpHelper::{
     MIB_UDPROW_OWNER_PID, MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
 use windows::Win32::Networking::WinSock::AF_INET;
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
@@ -164,6 +165,40 @@ pub fn self_cpu_time_ms() -> Option<u64> {
     }
     .ok()?;
     Some(filetime_to_ms(&kernel) + filetime_to_ms(&user))
+}
+
+/// Whether the calling process is actually running with an elevated token —
+/// `GetTokenInformation(..., TokenElevation, ...)`, the same real check
+/// Microsoft's own docs recommend for "is this process elevated" (distinct
+/// from "is the user an Administrators-group member," which
+/// `IsUserAnAdmin`-style checks conflate with elevation and Microsoft's own
+/// docs warn against for exactly that reason). Added to make
+/// `etw_traces_unavailable_without_elevation_are_reported_not_a_crash` (the
+/// IPC test suite) honest about its own real environment instead of
+/// hardcoding "always unelevated" — a real CI run on a GitHub-hosted
+/// `windows-latest` runner surfaced that its default account already
+/// carries an elevated token, unlike this project's own interactive dev
+/// sessions, so the test's assumption didn't hold there. `false` on any
+/// Win32 failure — fails closed to "not elevated," never silently claims
+/// elevation it couldn't verify.
+pub fn is_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut _ as *mut _),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        );
+        let _ = CloseHandle(token);
+        ok.is_ok() && elevation.TokenIsElevated != 0
+    }
 }
 
 /// A `FILETIME` is 100-nanosecond ticks split across two `u32`s.
@@ -541,6 +576,19 @@ mod tests {
             after >= before,
             "CPU time must never appear to go backwards"
         );
+    }
+
+    #[test]
+    fn is_elevated_reads_a_real_token_without_panicking() {
+        // Can't assert a specific value — real elevation state is a real
+        // property of whatever machine/CI runner this runs on (that's the
+        // whole point: this project's own dev machine and GitHub Actions'
+        // windows-latest runner disagree, which is what motivated this
+        // function). The one thing every environment must satisfy: opening
+        // *this* process's own token never fails, so wiring/link errors
+        // would show up as a hard `false` here becoming a genuine miscall,
+        // not just "happened to be unelevated."
+        let _ = is_elevated();
     }
 
     #[test]

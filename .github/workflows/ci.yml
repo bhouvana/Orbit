@@ -29,7 +29,11 @@ jobs:
         run: cargo build --workspace --all-targets --verbose
 
       - name: cargo test --workspace
-        run: cargo test --workspace --verbose
+        # --no-fail-fast: cargo's default stops at the first failing test
+        # binary in a multi-crate run — surface every real environment gap
+        # in one CI run instead of discovering them one at a time across
+        # repeated pushes.
+        run: cargo test --workspace --no-fail-fast --verbose
 
       - name: cargo clippy --workspace -- -D warnings
         run: cargo clippy --workspace --all-targets -- -D warnings
