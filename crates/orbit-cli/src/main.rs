@@ -959,7 +959,14 @@ fn fs_hotspots(workspace: Option<String>, limit: usize) -> Result<(), String> {
         if !matches!(e.operation.as_str(), "etw.file_created" | "etw.file_deleted" | "etw.file_other") {
             continue;
         }
-        if let Some(path) = e.detail.as_deref().and_then(|d| d.split_whitespace().last()) {
+        // Real bug caught running the actual binary against this dev
+        // machine (workflow discipline): `detail` is `"pid={pid} {path}"`,
+        // and Windows paths routinely contain spaces ("C:\Program Files\...").
+        // `split_whitespace().last()` silently truncated those to their
+        // trailing fragment ("Files\BraveSoftware\..."). Split on the
+        // *first* space only — pid is never renumbered mid-string, so
+        // everything after it is the real path, spaces and all.
+        if let Some(path) = e.detail.as_deref().and_then(|d| d.split_once(' ').map(|(_, rest)| rest)) {
             *counts.entry(path.to_string()).or_insert(0) += 1;
         }
     }

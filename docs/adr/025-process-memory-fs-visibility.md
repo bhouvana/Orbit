@@ -19,11 +19,13 @@ The same pitch's `process kill`, `services stop`/`restart` are a **new, mutating
 - **`orbit process tree [workspace-path]`**: client-side tree built from the existing `ProcessList` response — `orbit_process::children_of()` (GEN 3) has always had this relationship, never surfaced as a tree. Cycle-guarded (a `seen` set) against a malformed/self-referential `ppid`, though none is expected in practice.
 - **`orbit process inspect <pid>`**: filters the existing `ProcessList` response to one pid client-side, rather than adding a new Core-side single-pid request — the same cost `ps` already pays.
 - **`orbit memory [limit] [workspace-path]`**: sorts the existing `ProcessList` response by `working_set_bytes` descending — GEN 3's enrichment has always captured this, never surfaced ranked.
-- **`orbit fs hotspots [workspace-path] [event-limit]`**: aggregates the existing `Events` response by path, filtered to exactly `etw.file_created`/`etw.file_deleted`/`etw.file_other` — the same "aggregate what already exists" precedent GEN 12's diagnostics engine established. Path is extracted as the last whitespace token of the event's freeform `detail` text (no structured path field exists on the wire) — a real, working approximation, wrong only for a path containing a space, named as a real limitation rather than hidden.
+- **`orbit fs hotspots [workspace-path] [event-limit]`**: aggregates the existing `Events` response by path, filtered to exactly `etw.file_created`/`etw.file_deleted`/`etw.file_other` — the same "aggregate what already exists" precedent GEN 12's diagnostics engine established. Path is extracted from the event's freeform `detail` text (no structured path field exists on the wire) by splitting on the first space only (`"pid={pid} {path}"`), not by whitespace-token — see the second real bug below.
 
-## Real bug found running it
+## Real bugs found running it
 
 `fs_hotspots`'s first cut filtered on `operation.starts_with("etw.file")` — which also matched `etw.file_unavailable` (the real startup diagnostic Core emits when the file trace can't start unelevated, GEN 5/6) and `etw.file_started_tracing`. Running the actual binary against a live, unelevated Core (this project's standing workflow discipline) surfaced it immediately: the diagnostic's error text (`EtwNativeError(AlreadyExist)`) showed up ranked as a "path." Fixed by matching the exact three operations that carry a real path (`etw.file_created`/`etw.file_deleted`/`etw.file_other`) instead of a loose prefix.
+
+Second real bug, found later, this time running the actual binary *elevated* against real Windows file activity (post-roadmap, ADR-032's elevated verification session): the original path extraction used `detail.split_whitespace().last()`, silently truncating any real path containing a space — extremely common on Windows (`C:\Program Files\...`). Real observed output before the fix: `Files\BraveSoftware\Brave-Browser\Application\brave.exe` and `Files\Docker\Docker\resources\bin\docker.exe`, both missing their real `C:\Program ` prefix. Fixed by splitting on the *first* space only (`split_once(' ')`) — the format is always `"pid={pid} {path}"`, so everything after that first space is the real path, spaces included. Re-verified elevated on this dev machine after the fix: real file-create/delete activity (including a real file this session created and deleted, `orbit-etw-test.txt`) showed up correctly attributed, unfiltered.
 
 ## Implementation
 
@@ -51,4 +53,4 @@ A new Core-side `ProcessTree`/`ProcessInspect`/`MemoryTop`/`FsHotspots` request 
 
 ## Limitations
 
-**`fs hotspots`' path extraction breaks on a path containing a space** (last-whitespace-token heuristic, no structured path field on the wire) — real, named, not hidden. **No `process kill`/`services stop`/`restart`** — a real, separate, safety-relevant decision, not made here (see "What's explicitly excluded"). **`io`/`cpu`/`storage`/`network bandwidth`** from the same pitch remain unbuilt — real telemetry gaps, not attempted without a real capture mechanism behind them.
+**No `process kill`/`services stop`/`restart`** — a real, separate, safety-relevant decision, not made here (see "What's explicitly excluded"). **`io`/`cpu`/`storage`/`network bandwidth`** from the same pitch remain unbuilt — real telemetry gaps, not attempted without a real capture mechanism behind them.
