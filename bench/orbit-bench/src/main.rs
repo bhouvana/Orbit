@@ -284,6 +284,49 @@ fn bench_process_snapshot_under_real_churn(extra: usize, trials: usize) -> (Stat
     (stats(samples), visible)
 }
 
+/// Post-roadmap (ADR-030): the real follow-up GEN 18's own ADR-021 named —
+/// `bench_process_snapshot_under_real_churn` above conflates two real
+/// variables (elevated process *count* and active spawn *churn*) because
+/// it measures immediately after spawning, while all 200 extra processes
+/// are still starting up. This variant spawns the exact same real batch,
+/// then waits for a real settle window before measuring anything — the
+/// same processes, the same elevated count, but genuinely quiescent
+/// (already running, not actively being created) during every trial.
+/// Comparing this benchmark's numbers against the churn one directly
+/// answers GEN 18's open question: is the tail-latency blowup from count,
+/// or from churn?
+fn bench_process_snapshot_quiescent(extra: usize, trials: usize) -> (Stats, usize) {
+    let mut children: Vec<std::process::Child> = Vec::with_capacity(extra);
+    for _ in 0..extra {
+        if let Ok(child) = std::process::Command::new("cmd")
+            .args(["/C", "timeout", "/t", "15", "/nobreak"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            children.push(child);
+        }
+    }
+    // Real settle time — let every spawn actually finish starting up
+    // before any measurement begins, isolating count from churn.
+    std::thread::sleep(Duration::from_secs(2));
+
+    let visible = orbit_process::snapshot().map(|g| g.processes.len()).unwrap_or(0);
+    let samples = (0..trials)
+        .map(|_| {
+            let start = Instant::now();
+            let _ = orbit_process::snapshot();
+            start.elapsed()
+        })
+        .collect();
+
+    for mut c in children {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    (stats(samples), visible)
+}
+
 /// `process.snapshot_connections` (IP Helper) against a real large service
 /// graph — real bound TCP listeners, not a simulated connection table.
 /// Returns the real listener count actually achieved alongside the stats.
@@ -406,7 +449,11 @@ fn main() {
 
     let (s, visible) = bench_process_snapshot_under_real_churn(200, 10);
     println!("process.snapshot under churn: {visible} real processes visible during the run");
-    print_stats("process.snapshot (+200 real processes)", &s);
+    print_stats("process.snapshot (+200 real processes, actively spawning)", &s);
+
+    let (s, visible) = bench_process_snapshot_quiescent(200, 10);
+    println!("process.snapshot quiescent: {visible} real processes visible during the run (post-roadmap, ADR-030 -- isolates count from churn)");
+    print_stats("process.snapshot (+200 real processes, settled/quiescent)", &s);
 
     let (s, count) = bench_connections_at_scale(500, 10);
     println!("connections.scale: {count} real TCP listeners bound");
