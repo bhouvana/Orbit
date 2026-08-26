@@ -236,6 +236,7 @@ dependencies = [
  "orbit-events",
  "orbit-ipc",
  "orbit-process",
+ "orbit-snapshot",
  "orbit-workspace",
  "serde",
  "toml",
@@ -265,6 +266,16 @@ name = "orbit-process"
 version = "0.1.0"
 dependencies = [
  "windows 0.62.2",
+]
+
+[[package]]
+name = "orbit-snapshot"
+version = "0.1.0"
+dependencies = [
+ "orbit-process",
+ "orbit-workspace",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
