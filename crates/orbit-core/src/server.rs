@@ -163,6 +163,34 @@ struct ServerState {
     etw_process_active: bool,
     etw_file_active: bool,
     etw_network_active: bool,
+    /// Post-roadmap (ADR-030): the real, named gap GEN 16's thread-per-
+    /// connection fix left open — one hung connection can no longer block
+    /// everyone, but nothing bounded how many connections could pile up at
+    /// once. A flood of simultaneous connections could still exhaust
+    /// threads. Counted here; `run()`'s accept loop rejects a connection
+    /// outright, before spawning a thread for it, once `MAX_CONCURRENT_CONNECTIONS`
+    /// is already in flight.
+    active_connections: std::sync::atomic::AtomicUsize,
+}
+
+/// A generous cap for this project's real usage pattern (occasional CLI
+/// invocations, `orbit build`/`services launch` tracking, the tray polling
+/// every few seconds) — not a tight budget. Real, not guessed at a round
+/// number for its own sake: GEN 14 never measured more than a handful of
+/// concurrent clients in any real session this project has run; 64 is
+/// generous headroom above that, not a number picked to sound safe.
+const MAX_CONCURRENT_CONNECTIONS: usize = 64;
+
+/// RAII guard: decrements `active_connections` when a connection's thread
+/// finishes, on every exit path (normal return, or a panic inside
+/// `handle_connection` unwinding past this scope) — the same "can't forget
+/// to release" reasoning `HandleGuard` already uses elsewhere in this
+/// codebase for OS handles, applied here to a logical resource instead.
+struct ConnectionSlot<'a>(&'a std::sync::atomic::AtomicUsize);
+impl Drop for ConnectionSlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Same containment answer `ProcessGraph::for_workspace` gives for a
@@ -391,12 +419,38 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
     // GEN 16: `Arc` so each connection's own thread (below) can hold a real,
     // owned handle to the shared state instead of borrowing across a thread
     // boundary that has no lifetime tying it back to `run`'s stack frame.
-    let state = Arc::new(ServerState { pid: std::process::id(), started: Instant::now(), bus, pid_history, build_tracker, etw_process_active, etw_file_active, etw_network_active });
+    let state = Arc::new(ServerState {
+        pid: std::process::id(),
+        started: Instant::now(),
+        bus,
+        pid_history,
+        build_tracker,
+        etw_process_active,
+        etw_file_active,
+        etw_network_active,
+        active_connections: std::sync::atomic::AtomicUsize::new(0),
+    });
 
     for conn in listener.incoming() {
         // A single bad connection attempt (e.g. the peer vanished mid-accept)
         // must not take the server down.
-        if let Ok(conn) = conn {
+        if let Ok(mut conn) = conn {
+            // Post-roadmap (ADR-030): real backpressure — a connection
+            // count check *before* spawning its thread, so a flood of
+            // simultaneous connections gets a real, immediate `Error`
+            // response and a closed connection instead of an unbounded
+            // pile of threads. `fetch_add` first, then check: if it would
+            // exceed the cap, back it out immediately (no window where a
+            // burst of concurrent accepts could all pass a check-then-add
+            // race and blow past the cap).
+            let count = state.active_connections.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if count > MAX_CONCURRENT_CONNECTIONS {
+                state.active_connections.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                let resp = Response::error(format!("server busy: {MAX_CONCURRENT_CONNECTIONS} connections already in flight, try again"));
+                let _ = write_message(&mut conn, &resp);
+                continue;
+            }
+
             // GEN 16: one thread per connection — see this module's doc
             // comment for why. A hung connection (or a slow one, or a
             // connection whose peer never reads its response) now only
@@ -404,7 +458,10 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
             // next connection is accepted and served immediately
             // regardless of what any earlier connection is doing.
             let state = Arc::clone(&state);
-            std::thread::spawn(move || handle_connection(conn, &state));
+            std::thread::spawn(move || {
+                let _slot = ConnectionSlot(&state.active_connections);
+                handle_connection(conn, &state);
+            });
         }
     }
     Ok(())

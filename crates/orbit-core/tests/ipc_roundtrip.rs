@@ -837,3 +837,40 @@ fn a_batch_of_malformed_inputs_never_crashes_the_server() {
     let resp = roundtrip(&name, Request::new(RequestBody::Ping));
     assert!(matches!(resp.body, ResponseBody::Pong { .. }));
 }
+
+// --- Post-roadmap: connection-flood bounding (ADR-030) ---
+
+#[test]
+fn a_flood_of_simultaneous_connections_gets_a_real_busy_response_past_the_cap() {
+    // `MAX_CONCURRENT_CONNECTIONS` (server.rs) is 64 and not `pub` — no
+    // legitimate external consumer needs it. Hardcoded here, matching the
+    // same "hardcode a real cross-referenced value" pattern GEN 16's own
+    // hung-connection test already used for a private constant.
+    const CAP: usize = 64;
+
+    let name = unique_pipe_name("flood");
+    start_server(name.clone());
+
+    // Real idle connections — connect, send nothing, never close. Each one
+    // ties up a real thread blocked in `read_message_bounded`'s read,
+    // genuinely holding `active_connections` at the cap for the rest of
+    // this test, the same real mechanism the GEN 16 hung-connection test
+    // already relies on.
+    let mut held = Vec::with_capacity(CAP);
+    for _ in 0..CAP {
+        held.push(connect(&name));
+    }
+    // Give the server a moment to actually finish accepting and counting
+    // all `CAP` connections before the real over-the-cap check below —
+    // real, not instantaneous, since each spawns its own real thread.
+    std::thread::sleep(Duration::from_millis(300));
+
+    // One more, over the cap: must get a real `Error` response (not hang,
+    // not silently dropped), and the server must keep serving afterward.
+    let resp = roundtrip(&name, Request::new(RequestBody::Ping));
+    assert!(matches!(resp.body, ResponseBody::Error { .. }), "a connection past the real cap must be rejected with a real Error response, got {:?}", resp.body);
+
+    drop(held); // release the real idle connections
+    let resp = roundtrip(&name, Request::new(RequestBody::Ping));
+    assert!(matches!(resp.body, ResponseBody::Pong { .. }), "the server must keep serving once real connections free back up under the cap");
+}
