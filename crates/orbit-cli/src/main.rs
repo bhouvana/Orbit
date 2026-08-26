@@ -45,6 +45,10 @@ fn main() {
                 (Some(path), Some(id_a), Some(id_b)) => send(RequestBody::SnapshotDiff { path, id_a, id_b }),
                 _ => Err("usage: orbit snapshot diff <path> <id1> <id2>".to_string()),
             },
+            Some("history") => match args.next() {
+                Some(path) => send(RequestBody::SnapshotHistory { path }),
+                None => Err("usage: orbit snapshot history <path>".to_string()),
+            },
             Some("reproduce") => match (args.next(), args.next()) {
                 (Some(path), Some(id)) => {
                     // `--apply` is the explicit, deliberate confirmation
@@ -72,7 +76,7 @@ fn main() {
                 },
                 _ => Err("usage: orbit snapshot image <export|import> ...".to_string()),
             },
-            _ => Err("usage: orbit snapshot <create|list|show|diff|reproduce|image> <path> [id ...]".to_string()),
+            _ => Err("usage: orbit snapshot <create|list|show|diff|history|reproduce|image> <path> [id ...]".to_string()),
         },
         Some("events") => {
             let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(20);
@@ -94,9 +98,9 @@ fn main() {
             }
         }
         Some(other) => Err(format!(
-            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | env <path> | services [workspace-path] | snapshot <create|list|show|diff|reproduce|image> | events [limit] [workspace-path] | diagnose [limit] [workspace-path] | build <cwd> -- <command> [args...]"
+            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | env <path> | services [workspace-path] | snapshot <create|list|show|diff|history|reproduce|image> | events [limit] [workspace-path] | diagnose [limit] [workspace-path] | build <cwd> -- <command> [args...]"
         )),
-        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|env <path>|services [workspace-path]|snapshot <create|list|show|diff|reproduce|image>|events [limit] [workspace-path]|diagnose [limit] [workspace-path]|build <cwd> -- <command> [args...]>".to_string()),
+        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|env <path>|services [workspace-path]|snapshot <create|list|show|diff|history|reproduce|image>|events [limit] [workspace-path]|diagnose [limit] [workspace-path]|build <cwd> -- <command> [args...]>".to_string()),
     };
 
     if let Err(message) = result {
@@ -387,26 +391,15 @@ fn print(body: ResponseBody) {
         ResponseBody::SnapshotImageImportPlan { command } => {
             println!("command: {}", command.map(|c| c.join(" ")).unwrap_or_else(|| "(none available)".to_string()));
         }
-        ResponseBody::SnapshotDiffed { diff } => {
-            fn print_change(label: &str, change: &Option<(Option<String>, Option<String>)>) {
-                match change {
-                    Some((before, after)) => println!("  {label}: {} -> {}", before.as_deref().unwrap_or("-"), after.as_deref().unwrap_or("-")),
-                    None => println!("  {label}: unchanged"),
-                }
+        ResponseBody::SnapshotDiffed { diff } => print_diff(&diff),
+        ResponseBody::SnapshotHistory { entries } => {
+            if entries.is_empty() {
+                println!("(fewer than two snapshots saved — nothing to compare yet)");
             }
-            fn print_list(label: &str, items: &[String]) {
-                if !items.is_empty() {
-                    println!("  {label}: {}", items.join(", "));
-                }
+            for e in entries {
+                println!("{} -> {}", e.from_id, e.to_id);
+                print_diff(&e.diff);
             }
-            print_change("branch", &diff.git_branch);
-            print_change("commit", &diff.git_commit);
-            print_list("components added", &diff.components_added);
-            print_list("components removed", &diff.components_removed);
-            print_list("processes added", &diff.processes_added);
-            print_list("processes removed", &diff.processes_removed);
-            print_list("services added", &diff.services_added);
-            print_list("services removed", &diff.services_removed);
         }
         ResponseBody::Diagnosis { explanation } => print_explanation(&explanation),
         ResponseBody::BuildStarted { tracking } => println!("tracking: {tracking}"),
@@ -492,4 +485,30 @@ fn print_snapshot(s: &orbit_ipc::SnapshotInfo) {
     for sv in &s.services {
         println!("  service {} {} :{}", sv.process_name, sv.protocol, sv.local_port);
     }
+    for (name, hash) in &s.lockfiles {
+        println!("  lockfile {name} {hash}");
+    }
+}
+
+fn print_diff(diff: &orbit_ipc::SnapshotDiffInfo) {
+    fn print_change(label: &str, change: &Option<(Option<String>, Option<String>)>) {
+        match change {
+            Some((before, after)) => println!("  {label}: {} -> {}", before.as_deref().unwrap_or("-"), after.as_deref().unwrap_or("-")),
+            None => println!("  {label}: unchanged"),
+        }
+    }
+    fn print_list(label: &str, items: &[String]) {
+        if !items.is_empty() {
+            println!("  {label}: {}", items.join(", "));
+        }
+    }
+    print_change("branch", &diff.git_branch);
+    print_change("commit", &diff.git_commit);
+    print_list("components added", &diff.components_added);
+    print_list("components removed", &diff.components_removed);
+    print_list("processes added", &diff.processes_added);
+    print_list("processes removed", &diff.processes_removed);
+    print_list("services added", &diff.services_added);
+    print_list("services removed", &diff.services_removed);
+    print_list("dependencies changed", &diff.dependencies_changed);
 }
