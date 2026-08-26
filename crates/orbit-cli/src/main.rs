@@ -723,7 +723,7 @@ fn doctor(path: Option<String>) -> Result<(), String> {
                     if etw_process_active || etw_file_active || etw_network_active {
                         println!("  OK   telemetry active (process={etw_process_active} file={etw_file_active} net={etw_network_active})");
                     } else {
-                        println!("  INFO telemetry inactive (not running elevated) — process/file/network events unavailable");
+                        println!("  INFO telemetry inactive (usually not running elevated; see 'orbit events' for the real reported cause) — process/file/network events unavailable");
                     }
                 }
                 _ => println!("  WARN could not read Core status"),
@@ -1051,7 +1051,12 @@ fn print(body: ResponseBody) {
         ResponseBody::Pong { pid, version } => println!("pong from orbit-core (pid {pid}, v{version})"),
         ResponseBody::WorkspaceId { id, root } => println!("workspace id: {id}\n         root: {root}"),
         ResponseBody::Status { pid, uptime_secs, version, etw_process_active, etw_file_active, etw_network_active, cpu_time_ms } => {
-            let fmt = |active: bool| if active { "active" } else { "unavailable (not running elevated)" };
+            // Not always "not running elevated" — a stale ETW session left
+            // behind by a force-killed prior Core can also cause this
+            // (orbit-etw now self-heals that one case automatically; see
+            // its `is_already_exist` comment). If it's still inactive after
+            // that, "orbit events" carries the real reported cause.
+            let fmt = |active: bool| if active { "active" } else { "unavailable (see 'orbit events' for the real cause)" };
             let cpu = cpu_time_ms.map(|ms| format!("{ms}ms")).unwrap_or_else(|| "?".to_string());
             println!(
                 "orbit-core pid={pid} version={version} uptime={uptime_secs}s cpu_time={cpu} etw.process={} etw.file={} etw.net={}",

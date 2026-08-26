@@ -24,11 +24,35 @@
 //! for which subsystem was decided at implementation time, not assumed from
 //! the GEN 0 doc — exactly what that document's own closing line asks for.
 
+use ferrisetw::native::EvntraceNativeError;
 use ferrisetw::parser::Parser;
 use ferrisetw::provider::{kernel_providers, Provider};
 use ferrisetw::schema_locator::SchemaLocator;
-use ferrisetw::trace::{KernelTrace, UserTrace};
+use ferrisetw::trace::{stop_trace_by_name, KernelTrace, TraceError, UserTrace};
 use ferrisetw::EventRecord;
+
+// Post-roadmap real finding: a force-killed Core (`taskkill /F`, or any other
+// termination that skips `Drop`) leaves its named ETW session registered —
+// `ControlTraceW(EVENT_TRACE_CONTROL_STOP)` never runs, so the kernel keeps
+// the session alive under Orbit's fixed name until something explicitly
+// stops it or the machine reboots. The next Core start then fails all three
+// traces with `TraceError::EtwNativeError(EvntraceNativeError::AlreadyExist)`
+// — confirmed for real, elevated, on this dev machine (`logman query -ets`
+// showed `OrbitProcessTrace`/`OrbitFileTrace`/`OrbitNetworkTrace` still
+// `Running` after a hard kill; `logman stop <name> -ets` then a fresh start
+// brought all three back to `active`). The old code surfaced this as a flat
+// `Err(String)`, which `orbit-core` and the CLI both then guessed was "not
+// running elevated" — factually wrong for this cause, and no path existed to
+// recover without a human running `logman` by hand. `stop_trace_by_name`
+/// (public in `ferrisetw::trace`, explicitly documented for exactly this
+/// case — "close a trace you did not start yourself") retries the fix
+// automatically: on `AlreadyExist`, stop the stale session by its known
+// fixed name and retry starting once. If the retry still fails (a real
+// permission problem, a genuinely different error), that second error is
+// what gets returned — no infinite loop, no silent swallowing.
+fn is_already_exist(err: &TraceError) -> bool {
+    matches!(err, TraceError::EtwNativeError(EvntraceNativeError::AlreadyExist))
+}
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::SystemTime;
 
@@ -91,20 +115,30 @@ impl ProcessTrace {
 /// Fails immediately, before any events flow, if the session can't be
 /// created — most commonly `ERROR_ACCESS_DENIED` when the caller isn't an
 /// administrator.
-pub fn run_process_trace(mut on_event: impl FnMut(ProcessTraceEvent) + Send + Sync + 'static) -> Result<ProcessTrace, String> {
-    let callback = move |record: &EventRecord, schema_locator: &SchemaLocator| {
-        if let Some(event) = to_process_event(record, schema_locator) {
-            on_event(event);
-        }
+pub fn run_process_trace(on_event: impl FnMut(ProcessTraceEvent) + Send + Sync + 'static) -> Result<ProcessTrace, String> {
+    // `Arc<Mutex<_>>`, not a plain `move` closure, so the callback can be
+    // rebuilt (cloning the `Arc`) for a retry without needing `on_event`
+    // itself to be `Clone` — see the `is_already_exist` comment above.
+    let on_event = std::sync::Arc::new(std::sync::Mutex::new(on_event));
+    let build = || {
+        let on_event = std::sync::Arc::clone(&on_event);
+        let callback = move |record: &EventRecord, schema_locator: &SchemaLocator| {
+            if let Some(event) = to_process_event(record, schema_locator) {
+                (on_event.lock().unwrap())(event);
+            }
+        };
+        let provider = Provider::kernel(&kernel_providers::PROCESS_PROVIDER).add_callback(callback).build();
+        KernelTrace::new().named("OrbitProcessTrace".to_string()).enable(provider).start_and_process()
     };
 
-    let provider = Provider::kernel(&kernel_providers::PROCESS_PROVIDER).add_callback(callback).build();
-
-    let trace = KernelTrace::new()
-        .named("OrbitProcessTrace".to_string())
-        .enable(provider)
-        .start_and_process()
-        .map_err(|e| format!("{e:?}"))?;
+    let trace = match build() {
+        Ok(trace) => trace,
+        Err(e) if is_already_exist(&e) => {
+            let _ = stop_trace_by_name("OrbitProcessTrace");
+            build().map_err(|e| format!("{e:?}"))?
+        }
+        Err(e) => return Err(format!("{e:?}")),
+    };
 
     Ok(ProcessTrace(trace))
 }
@@ -243,20 +277,27 @@ const KERNEL_FILE_PROVIDER_GUID: u128 = 0xedd08927_9cc4_4e65_b970_c2560fb5c289;
 /// elevated contract as `run_process_trace`. A `UserTrace` (not
 /// `KernelTrace` — see the module comment above), so it doesn't compete
 /// with the process trace's kernel-logger-family session at all.
-pub fn run_file_trace(mut on_event: impl FnMut(FileTraceEvent) + Send + Sync + 'static) -> Result<FileTrace, String> {
-    let callback = move |record: &EventRecord, schema_locator: &SchemaLocator| {
-        if let Some(event) = to_file_event(record, schema_locator) {
-            on_event(event);
-        }
+pub fn run_file_trace(on_event: impl FnMut(FileTraceEvent) + Send + Sync + 'static) -> Result<FileTrace, String> {
+    let on_event = std::sync::Arc::new(std::sync::Mutex::new(on_event));
+    let build = || {
+        let on_event = std::sync::Arc::clone(&on_event);
+        let callback = move |record: &EventRecord, schema_locator: &SchemaLocator| {
+            if let Some(event) = to_file_event(record, schema_locator) {
+                (on_event.lock().unwrap())(event);
+            }
+        };
+        let provider = Provider::by_guid(KERNEL_FILE_PROVIDER_GUID).any(FILE_TRACE_KEYWORDS).add_callback(callback).build();
+        UserTrace::new().named("OrbitFileTrace".to_string()).enable(provider).start_and_process()
     };
 
-    let provider = Provider::by_guid(KERNEL_FILE_PROVIDER_GUID).any(FILE_TRACE_KEYWORDS).add_callback(callback).build();
-
-    let trace = UserTrace::new()
-        .named("OrbitFileTrace".to_string())
-        .enable(provider)
-        .start_and_process()
-        .map_err(|e| format!("{e:?}"))?;
+    let trace = match build() {
+        Ok(trace) => trace,
+        Err(e) if is_already_exist(&e) => {
+            let _ = stop_trace_by_name("OrbitFileTrace");
+            build().map_err(|e| format!("{e:?}"))?
+        }
+        Err(e) => return Err(format!("{e:?}")),
+    };
 
     Ok(FileTrace(trace))
 }
@@ -371,20 +412,27 @@ impl NetworkTrace {
 /// A third, independent `UserTrace` — can fail without affecting the other
 /// two traces, same reasoning as ADR-007's file trace being independent of
 /// the process trace.
-pub fn run_network_trace(mut on_event: impl FnMut(NetworkTraceEvent) + Send + Sync + 'static) -> Result<NetworkTrace, String> {
-    let callback = move |record: &EventRecord, schema_locator: &SchemaLocator| {
-        if let Some(event) = to_network_event(record, schema_locator) {
-            on_event(event);
-        }
+pub fn run_network_trace(on_event: impl FnMut(NetworkTraceEvent) + Send + Sync + 'static) -> Result<NetworkTrace, String> {
+    let on_event = std::sync::Arc::new(std::sync::Mutex::new(on_event));
+    let build = || {
+        let on_event = std::sync::Arc::clone(&on_event);
+        let callback = move |record: &EventRecord, schema_locator: &SchemaLocator| {
+            if let Some(event) = to_network_event(record, schema_locator) {
+                (on_event.lock().unwrap())(event);
+            }
+        };
+        let provider = Provider::by_guid(KERNEL_NETWORK_PROVIDER_GUID).any(NETWORK_TRACE_KEYWORDS).add_callback(callback).build();
+        UserTrace::new().named("OrbitNetworkTrace".to_string()).enable(provider).start_and_process()
     };
 
-    let provider = Provider::by_guid(KERNEL_NETWORK_PROVIDER_GUID).any(NETWORK_TRACE_KEYWORDS).add_callback(callback).build();
-
-    let trace = UserTrace::new()
-        .named("OrbitNetworkTrace".to_string())
-        .enable(provider)
-        .start_and_process()
-        .map_err(|e| format!("{e:?}"))?;
+    let trace = match build() {
+        Ok(trace) => trace,
+        Err(e) if is_already_exist(&e) => {
+            let _ = stop_trace_by_name("OrbitNetworkTrace");
+            build().map_err(|e| format!("{e:?}"))?
+        }
+        Err(e) => return Err(format!("{e:?}")),
+    };
 
     Ok(NetworkTrace(trace))
 }
