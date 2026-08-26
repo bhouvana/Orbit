@@ -605,6 +605,42 @@ fn snapshot_image_import_plan_offers_a_real_wsl_command_over_ipc() {
 }
 
 #[test]
+fn diagnose_reports_real_ipc_activity_it_generates_itself() {
+    let name = unique_pipe_name("diagnose");
+    start_server(name.clone());
+
+    let _ = roundtrip(&name, Request::new(RequestBody::Ping));
+    let _ = roundtrip(&name, Request::new(RequestBody::Ping));
+    let resp = roundtrip(&name, Request::new(RequestBody::Diagnose { workspace: None, limit: 200 }));
+
+    match resp.body {
+        ResponseBody::Diagnosis { explanation } => {
+            assert!(explanation.total_events >= 2);
+            let ipc = explanation.by_category.iter().find(|(cat, _)| cat == "ipc");
+            assert!(ipc.is_some_and(|(_, count)| *count >= 2), "the two real pings above must be counted under the ipc category");
+        }
+        other => panic!("expected Diagnosis, got {other:?}"),
+    }
+}
+
+#[test]
+fn diagnose_filtered_by_a_bogus_workspace_path_is_an_empty_explanation_not_an_error() {
+    let name = unique_pipe_name("diagnose-bogus");
+    start_server(name.clone());
+    let _ = roundtrip(&name, Request::new(RequestBody::Ping));
+
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::Diagnose { workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()), limit: 200 }),
+    );
+
+    match resp.body {
+        ResponseBody::Diagnosis { explanation } => assert_eq!(explanation.total_events, 0),
+        other => panic!("expected Diagnosis, got {other:?}"),
+    }
+}
+
+#[test]
 fn unsupported_protocol_version_gets_an_error_response() {
     let name = unique_pipe_name("badversion");
     start_server(name.clone());
