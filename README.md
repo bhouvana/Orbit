@@ -9,8 +9,8 @@ generation as a hypothesis to verify against a real machine, not a feature to sh
 ![Platform](https://img.shields.io/badge/platform-Windows-0078d6?style=flat-square)
 ![Rust](https://img.shields.io/badge/Rust-2021%20edition-dea584?style=flat-square)
 ![Build](https://img.shields.io/badge/cargo%20build-clean-1f8f6e?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-133%20passing-1f8f6e?style=flat-square)
-![ADRs](https://img.shields.io/badge/design%20decisions-29%20ADRs-b5790c?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-136%20passing-1f8f6e?style=flat-square)
+![ADRs](https://img.shields.io/badge/design%20decisions-31%20ADRs-b5790c?style=flat-square)
 ![Version](https://img.shields.io/badge/version-0.1.0-b5790c?style=flat-square)
 
 </div>
@@ -248,7 +248,7 @@ CLAUDE.md              The full project constitution: vision, architecture, road
                         engineering standards, the generational Definition of Done.
 docs/workflow.md        The step-by-step process every generation actually follows.
 docs/threat-model.md    STRIDE-lite threat model, updated with real findings (GEN 17).
-docs/adr/                29 architecture decision records, one per real decision —
+docs/adr/                31 architecture decision records, one per real decision —
                         Problem, Context, Decision, Verification, Security
                         implications, Limitations, every time.
 docs/research/           Real repeated-trial benchmark results and their interpretation.
@@ -382,6 +382,13 @@ Per `CLAUDE.md` §41's Honesty Rule, restated directly rather than left implicit
 - **`trace`/`replay` is a real first slice, not the full vision** — one command's
   tracked window, not arbitrary time-window capture/export/replay
   ([ADR-029](docs/adr/029-trace-timeline.md)).
+- **`io`/`storage` byte-level telemetry stays unbuilt — a cited upstream blocker, not
+  an unexamined gap.** The one mechanism that could scope a widened file-read/write
+  ETW trace down from GEN 6's already-measured system-wide noise problem,
+  `ferrisetw::EventFilter::ByPids`, carries the crate's own source comment admitting
+  it "does not seem to work" even for the trace kind Orbit uses, against an open,
+  unresolved upstream issue (`n4r1b/ferrisetw#51`) — see
+  [`docs/research/gen31-io-storage-blocker.md`](docs/research/gen31-io-storage-blocker.md).
 
 None of these are hidden elsewhere in this repo — every one has its own ADR section
 saying so. This list exists so it isn't only findable by reading 29 documents.
@@ -397,7 +404,7 @@ per-subsystem decisions; as of this writing, zero kernel components are justifie
 
 - **[CLAUDE.md](CLAUDE.md)** — the full project constitution: vision, architecture,
   generational roadmap, and every engineering standard this repo is held to.
-- **[docs/adr/](docs/adr/)** — 29 architecture decision records, index at
+- **[docs/adr/](docs/adr/)** — 31 architecture decision records, index at
   [docs/adr/README.md](docs/adr/README.md).
 - **[docs/research/](docs/research/)** — real repeated-trial benchmark results.
 - **[docs/threat-model.md](docs/threat-model.md)** — the real, evolving threat model.
