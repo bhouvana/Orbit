@@ -4,9 +4,9 @@ A system-level developer workspace platform for Windows.
 
 Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
 
-## Status: GEN 12 — Diagnostic Engine
+## Status: GEN 13 — Build Intelligence
 
-GEN 0 (research, no code) through GEN 11 (reproducible workspaces) are complete. GEN 12 adds `orbit diagnose [limit] [workspace-path]`: real event-count aggregation by category and process, timeline windows, and rate-based anomaly detection over the event bus GEN 4-8 already built — no new observation mechanism, and no causal claims (see [ADR-015](docs/adr/015-diagnostic-engine.md)).
+GEN 0 (research, no code) through GEN 12 (diagnostic engine) are complete. GEN 13 adds `orbit build <cwd> -- <command> [args...]`: launches a real, user-supplied build command (never auto-detected — no safe way to infer "the" build command across seven different build systems) and tracks its live process subtree in real time via a new pid-lineage mechanism, reporting a real measured duration plus (when elevated) a full process/file/network breakdown reusing GEN 12's `explain()` unchanged (see [ADR-016](docs/adr/016-build-intelligence.md)).
 
 ```
 cargo build --workspace
@@ -33,9 +33,10 @@ cargo test --workspace
 ./target/debug/orbit.exe events               # what Core has done recently — live etw.process_*/etw.file_*/etw.net_* events if elevated
 ./target/debug/orbit.exe events 50 <path>     # only events whose pid belongs to a process under <path>
 ./target/debug/orbit.exe diagnose [limit] [path]  # event counts by category/process, timeline window, rate anomalies
+./target/debug/orbit.exe build <cwd> -- <command> [args...]  # launch and observe a real build command
 ```
 
-Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-015](docs/adr/015-diagnostic-engine.md) (plus [ADR-009](docs/adr/009-snapshot-model.md)) for what was actually built and why.
+Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-016](docs/adr/016-build-intelligence.md) (plus [ADR-009](docs/adr/009-snapshot-model.md)) for what was actually built and why.
 
 ### GEN 0 — Research and Windows Lab
 

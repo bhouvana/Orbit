@@ -17,6 +17,7 @@ Format: [`000-template.md`](000-template.md). An ADR is written **after** the de
 | 011 | [Telemetry retention policy](011-telemetry-retention-policy.md) | GEN 4 / revisited GEN 10 | accepted |
 | 012 | Security boundary hardening | GEN 17 | not written — builds on `../threat-model.md` |
 | 015 | [Diagnostic Engine](015-diagnostic-engine.md) | GEN 12 | accepted |
+| 016 | [Build Intelligence](016-build-intelligence.md) | GEN 13 | accepted |
 | 013 | [Workspace event correlation](013-workspace-event-correlation.md) | GEN 8 | accepted |
 | 014 | [Environment Engine](014-environment-engine.md) | GEN 9 | accepted |
 
