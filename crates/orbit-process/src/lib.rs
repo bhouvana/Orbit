@@ -16,10 +16,12 @@
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use windows::core::{Result as WinResult, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, NO_ERROR};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, FILETIME, HANDLE, NO_ERROR,
+};
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, MIB_UDPROW_OWNER_PID,
-    MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
+    GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
+    MIB_UDPROW_OWNER_PID, MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
 use windows::Win32::Networking::WinSock::AF_INET;
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -27,8 +29,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
 #[derive(Debug, Clone)]
@@ -86,7 +88,14 @@ impl ProcessGraph {
     /// PEB, which is undocumented territory directive §9 rules out. See
     /// ADR-004 Limitations.
     pub fn for_workspace(&self, workspace_root: &Path) -> Vec<&Process> {
-        self.processes.iter().filter(|p| p.image_path.as_deref().is_some_and(|img| path_is_under(img, workspace_root))).collect()
+        self.processes
+            .iter()
+            .filter(|p| {
+                p.image_path
+                    .as_deref()
+                    .is_some_and(|img| path_is_under(img, workspace_root))
+            })
+            .collect()
     }
 }
 
@@ -144,7 +153,16 @@ pub fn self_cpu_time_ms() -> Option<u64> {
     let mut exit = unsafe { std::mem::zeroed::<FILETIME>() };
     let mut kernel = unsafe { std::mem::zeroed::<FILETIME>() };
     let mut user = unsafe { std::mem::zeroed::<FILETIME>() };
-    unsafe { GetProcessTimes(GetCurrentProcess(), &mut creation, &mut exit, &mut kernel, &mut user) }.ok()?;
+    unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    }
+    .ok()?;
     Some(filetime_to_ms(&kernel) + filetime_to_ms(&user))
 }
 
@@ -164,7 +182,15 @@ impl Drop for HandleGuard {
 fn to_process(entry: &PROCESSENTRY32W) -> Process {
     let name = decode_wchar(&entry.szExeFile);
     let (image_path, working_set_bytes, cpu_time_ms) = enrich(entry.th32ProcessID);
-    Process { pid: entry.th32ProcessID, ppid: entry.th32ParentProcessID, name, image_path, working_set_bytes, thread_count: entry.cntThreads, cpu_time_ms }
+    Process {
+        pid: entry.th32ProcessID,
+        ppid: entry.th32ParentProcessID,
+        name,
+        image_path,
+        working_set_bytes,
+        thread_count: entry.cntThreads,
+        cpu_time_ms,
+    }
 }
 
 fn canonical_or_self(path: &Path) -> PathBuf {
@@ -186,7 +212,11 @@ fn enrich(pid: u32) -> (Option<PathBuf>, Option<u64>, Option<u64>) {
         return (None, None, None);
     };
     let _guard = HandleGuard(handle);
-    (query_image_path(handle), query_working_set(handle), query_cpu_time(handle))
+    (
+        query_image_path(handle),
+        query_working_set(handle),
+        query_cpu_time(handle),
+    )
 }
 
 /// Standalone `OpenProcess` + `QueryFullProcessImageNameW` for one pid, the
@@ -207,13 +237,27 @@ pub fn image_path_of(pid: u32) -> Option<PathBuf> {
 fn query_image_path(handle: HANDLE) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     let mut size = buf.len() as u32;
-    unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size) }.ok()?;
+    unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        )
+    }
+    .ok()?;
     Some(PathBuf::from(decode_wchar(&buf[..size as usize])))
 }
 
 fn query_working_set(handle: HANDLE) -> Option<u64> {
     let mut counters = unsafe { std::mem::zeroed::<PROCESS_MEMORY_COUNTERS>() };
-    let ok = unsafe { K32GetProcessMemoryInfo(handle, &mut counters, std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32) };
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(
+            handle,
+            &mut counters,
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        )
+    };
     ok.as_bool().then_some(counters.WorkingSetSize as u64)
 }
 
@@ -334,7 +378,16 @@ pub struct Connection {
 
 /// TCP connections, from `GetExtendedTcpTable(..., TCP_TABLE_OWNER_PID_ALL, ...)`.
 pub fn tcp_connections() -> WinResult<Vec<Connection>> {
-    let buf = fetch_table(|ptr, size| unsafe { GetExtendedTcpTable(Some(ptr), size, false, AF_INET.0 as u32, TCP_TABLE_OWNER_PID_ALL, 0) })?;
+    let buf = fetch_table(|ptr, size| unsafe {
+        GetExtendedTcpTable(
+            Some(ptr),
+            size,
+            false,
+            AF_INET.0 as u32,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        )
+    })?;
     if buf.is_empty() {
         return Ok(Vec::new());
     }
@@ -353,7 +406,16 @@ pub fn tcp_connections() -> WinResult<Vec<Connection>> {
 /// UDP is connectionless, so this is "sockets bound right now," not
 /// "connections" in the TCP sense — no peer, no state.
 pub fn udp_connections() -> WinResult<Vec<Connection>> {
-    let buf = fetch_table(|ptr, size| unsafe { GetExtendedUdpTable(Some(ptr), size, false, AF_INET.0 as u32, UDP_TABLE_OWNER_PID, 0) })?;
+    let buf = fetch_table(|ptr, size| unsafe {
+        GetExtendedUdpTable(
+            Some(ptr),
+            size,
+            false,
+            AF_INET.0 as u32,
+            UDP_TABLE_OWNER_PID,
+            0,
+        )
+    })?;
     if buf.is_empty() {
         return Ok(Vec::new());
     }
@@ -435,20 +497,26 @@ fn network_order_port(raw: u32) -> u16 {
 /// bytes) so it's 4-byte aligned — every field of `MIB_TCPTABLE_OWNER_PID`/
 /// `MIB_UDPTABLE_OWNER_PID` and their row types is a `u32`, so a `Vec<u8>`
 /// buffer wouldn't be safely castable to a pointer to those structs.
-fn fetch_table(mut call: impl FnMut(*mut core::ffi::c_void, *mut u32) -> u32) -> WinResult<Vec<u32>> {
+fn fetch_table(
+    mut call: impl FnMut(*mut core::ffi::c_void, *mut u32) -> u32,
+) -> WinResult<Vec<u32>> {
     let mut size: u32 = 0;
     let probe = call(std::ptr::null_mut(), &mut size);
     if probe == NO_ERROR.0 {
         return Ok(Vec::new()); // genuinely empty table
     }
     if probe != ERROR_INSUFFICIENT_BUFFER.0 {
-        return Err(windows::core::Error::from(windows::core::HRESULT::from_win32(probe)));
+        return Err(windows::core::Error::from(
+            windows::core::HRESULT::from_win32(probe),
+        ));
     }
 
     let mut buf = vec![0u32; (size as usize).div_ceil(4)];
     let rc = call(buf.as_mut_ptr().cast(), &mut size);
     if rc != NO_ERROR.0 {
-        return Err(windows::core::Error::from(windows::core::HRESULT::from_win32(rc)));
+        return Err(windows::core::Error::from(
+            windows::core::HRESULT::from_win32(rc),
+        ));
     }
     Ok(buf)
 }
@@ -469,7 +537,10 @@ mod tests {
         std::hint::black_box(acc);
 
         let after = self_cpu_time_ms().unwrap();
-        assert!(after >= before, "CPU time must never appear to go backwards");
+        assert!(
+            after >= before,
+            "CPU time must never appear to go backwards"
+        );
     }
 
     #[test]
@@ -486,9 +557,16 @@ mod tests {
         // Every process can always open a handle to itself, so this must
         // succeed even though enrichment is best-effort in general.
         let graph = snapshot().unwrap();
-        let me = graph.processes.iter().find(|p| p.pid == std::process::id()).unwrap();
+        let me = graph
+            .processes
+            .iter()
+            .find(|p| p.pid == std::process::id())
+            .unwrap();
 
-        assert!(me.image_path.is_some(), "a process must be able to enrich itself");
+        assert!(
+            me.image_path.is_some(),
+            "a process must be able to enrich itself"
+        );
     }
 
     #[test]
@@ -504,15 +582,26 @@ mod tests {
         std::hint::black_box(x);
 
         let graph = snapshot().unwrap();
-        let me = graph.processes.iter().find(|p| p.pid == std::process::id()).unwrap();
+        let me = graph
+            .processes
+            .iter()
+            .find(|p| p.pid == std::process::id())
+            .unwrap();
 
-        assert!(me.cpu_time_ms.is_some(), "a process must be able to read its own CPU time via PROCESS_QUERY_LIMITED_INFORMATION");
+        assert!(
+            me.cpu_time_ms.is_some(),
+            "a process must be able to read its own CPU time via PROCESS_QUERY_LIMITED_INFORMATION"
+        );
     }
 
     #[test]
     fn children_of_finds_this_process_under_its_parent() {
         let graph = snapshot().unwrap();
-        let me = graph.processes.iter().find(|p| p.pid == std::process::id()).unwrap();
+        let me = graph
+            .processes
+            .iter()
+            .find(|p| p.pid == std::process::id())
+            .unwrap();
 
         // Best-effort: the parent (the test harness) is almost certainly
         // still alive, but a flaky exit-timing race is exactly the "parent
@@ -526,8 +615,18 @@ mod tests {
     #[test]
     fn for_workspace_finds_this_process_under_its_own_exe_directory() {
         let graph = snapshot().unwrap();
-        let me = graph.processes.iter().find(|p| p.pid == std::process::id()).unwrap();
-        let exe_dir = me.image_path.as_ref().unwrap().parent().unwrap().to_path_buf();
+        let me = graph
+            .processes
+            .iter()
+            .find(|p| p.pid == std::process::id())
+            .unwrap();
+        let exe_dir = me
+            .image_path
+            .as_ref()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
 
         let matches = graph.for_workspace(&exe_dir);
 
@@ -541,7 +640,10 @@ mod tests {
         // already relies on, exercised here through the standalone
         // function GEN 8 needs instead of a full snapshot walk.
         let path = image_path_of(std::process::id());
-        assert!(path.is_some(), "a process must be able to resolve its own image path");
+        assert!(
+            path.is_some(),
+            "a process must be able to resolve its own image path"
+        );
     }
 
     #[test]
@@ -550,7 +652,10 @@ mod tests {
         let exe_dir = path.parent().unwrap();
 
         assert!(path_is_under(&path, exe_dir));
-        assert!(!path_is_under(&path, Path::new(r"Z:\definitely-does-not-exist-8f3c1a")));
+        assert!(!path_is_under(
+            &path,
+            Path::new(r"Z:\definitely-does-not-exist-8f3c1a")
+        ));
     }
 
     #[test]
@@ -576,7 +681,8 @@ mod tests {
         // `network_order_addr`/`network_order_port`: if the byte-order
         // reasoning in those functions were wrong, `local_port` wouldn't
         // match and/or `local_addr` wouldn't be loopback.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a real ephemeral listener");
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("bind a real ephemeral listener");
         let port = listener.local_addr().unwrap().port();
 
         let connections = tcp_connections().expect("tcp_connections must succeed unelevated");
@@ -584,21 +690,33 @@ mod tests {
         let mine = connections
             .iter()
             .find(|c| c.pid == std::process::id() && c.local_port == port)
-            .unwrap_or_else(|| panic!("this process's own listener on port {port} must appear in tcp_connections()"));
+            .unwrap_or_else(|| {
+                panic!(
+                    "this process's own listener on port {port} must appear in tcp_connections()"
+                )
+            });
         assert_eq!(mine.local_addr, std::net::Ipv4Addr::LOCALHOST);
         assert_eq!(mine.state, Some(TcpState::Listen));
-        assert_eq!(mine.remote_addr, None, "a LISTEN row must not report a fake peer");
+        assert_eq!(
+            mine.remote_addr, None,
+            "a LISTEN row must not report a fake peer"
+        );
     }
 
     #[test]
     fn udp_connections_finds_a_real_socket_this_test_opens() {
-        let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind a real ephemeral UDP socket");
+        let socket =
+            std::net::UdpSocket::bind("127.0.0.1:0").expect("bind a real ephemeral UDP socket");
         let port = socket.local_addr().unwrap().port();
 
         let connections = udp_connections().expect("udp_connections must succeed unelevated");
 
-        let mine = connections.iter().find(|c| c.pid == std::process::id() && c.local_port == port);
-        let mine = mine.unwrap_or_else(|| panic!("this process's own UDP socket on port {port} must appear in udp_connections()"));
+        let mine = connections
+            .iter()
+            .find(|c| c.pid == std::process::id() && c.local_port == port);
+        let mine = mine.unwrap_or_else(|| {
+            panic!("this process's own UDP socket on port {port} must appear in udp_connections()")
+        });
         assert_eq!(mine.protocol, ConnectionProtocol::Udp);
         assert_eq!(mine.state, None);
     }
@@ -612,7 +730,11 @@ mod tests {
 
         let connections = snapshot_connections().unwrap();
 
-        assert!(connections.iter().any(|c| c.protocol == ConnectionProtocol::Tcp && c.local_port == tcp_port));
-        assert!(connections.iter().any(|c| c.protocol == ConnectionProtocol::Udp && c.local_port == udp_port));
+        assert!(connections
+            .iter()
+            .any(|c| c.protocol == ConnectionProtocol::Tcp && c.local_port == tcp_port));
+        assert!(connections
+            .iter()
+            .any(|c| c.protocol == ConnectionProtocol::Udp && c.local_port == udp_port));
     }
 }

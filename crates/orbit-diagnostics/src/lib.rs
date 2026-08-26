@@ -101,30 +101,62 @@ pub fn explain(events: &[Event], workspace: Option<String>) -> Explanation {
     for e in events {
         *by_category.entry(category_of(&e.operation)).or_insert(0) += 1;
         if let Some(pid) = e.pid {
-            let stats = by_pid.entry(pid).or_insert_with(|| PidStats { first_seen: e.timestamp, last_seen: e.timestamp, by_category: HashMap::new() });
+            let stats = by_pid.entry(pid).or_insert_with(|| PidStats {
+                first_seen: e.timestamp,
+                last_seen: e.timestamp,
+                by_category: HashMap::new(),
+            });
             stats.first_seen = stats.first_seen.min(e.timestamp);
             stats.last_seen = stats.last_seen.max(e.timestamp);
-            *stats.by_category.entry(category_of(&e.operation)).or_insert(0) += 1;
+            *stats
+                .by_category
+                .entry(category_of(&e.operation))
+                .or_insert(0) += 1;
         }
     }
 
-    let mut by_category_sorted: Vec<(String, u64)> = by_category.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    let mut by_category_sorted: Vec<(String, u64)> = by_category
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
     by_category_sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let mut by_pid_sorted: Vec<PidActivity> = by_pid
         .into_iter()
         .map(|(pid, stats)| {
             let event_count = stats.by_category.values().sum();
-            let mut cats: Vec<(String, u64)> = stats.by_category.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+            let mut cats: Vec<(String, u64)> = stats
+                .by_category
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect();
             cats.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            PidActivity { pid, event_count, first_seen: stats.first_seen, last_seen: stats.last_seen, by_category: cats }
+            PidActivity {
+                pid,
+                event_count,
+                first_seen: stats.first_seen,
+                last_seen: stats.last_seen,
+                by_category: cats,
+            }
         })
         .collect();
-    by_pid_sorted.sort_by(|a, b| b.event_count.cmp(&a.event_count).then_with(|| a.pid.cmp(&b.pid)));
+    by_pid_sorted.sort_by(|a, b| {
+        b.event_count
+            .cmp(&a.event_count)
+            .then_with(|| a.pid.cmp(&b.pid))
+    });
 
     let anomalies = detect_rate_anomalies(events);
 
-    Explanation { workspace, total_events, window_start, window_end, by_category: by_category_sorted, by_pid: by_pid_sorted, anomalies }
+    Explanation {
+        workspace,
+        total_events,
+        window_start,
+        window_end,
+        by_category: by_category_sorted,
+        by_pid: by_pid_sorted,
+        anomalies,
+    }
 }
 
 struct PidStats {
@@ -145,7 +177,11 @@ fn detect_rate_anomalies(events: &[Event]) -> Vec<Anomaly> {
     }
     let mut per_second: HashMap<u64, u64> = HashMap::new();
     for e in events {
-        let secs = e.timestamp.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let secs = e
+            .timestamp
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         *per_second.entry(secs).or_insert(0) += 1;
     }
     let span_secs = per_second.len().max(1) as f64;
@@ -173,7 +209,14 @@ mod tests {
     use std::time::Duration;
 
     fn event(id: u64, secs_offset: u64, operation: &str, pid: Option<u32>) -> Event {
-        Event { id, timestamp: std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + secs_offset), operation: operation.to_string(), pid, workspace: None, detail: None }
+        Event {
+            id,
+            timestamp: std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + secs_offset),
+            operation: operation.to_string(),
+            pid,
+            workspace: None,
+            detail: None,
+        }
     }
 
     #[test]
@@ -205,7 +248,10 @@ mod tests {
         assert_eq!(explanation.total_events, 4);
         assert_eq!(explanation.window_start, Some(events[0].timestamp));
         assert_eq!(explanation.window_end, Some(events[3].timestamp));
-        assert_eq!(explanation.by_category.first(), Some(&("file".to_string(), 2)));
+        assert_eq!(
+            explanation.by_category.first(),
+            Some(&("file".to_string(), 2))
+        );
         // pid-less ipc.ping doesn't attribute to any process.
         assert_eq!(explanation.by_pid.len(), 2);
         let pid100 = explanation.by_pid.iter().find(|p| p.pid == 100).unwrap();
@@ -228,7 +274,9 @@ mod tests {
         // events crammed into one second) — exactly the shape GEN 7/8's
         // own real ~900 events/sec finding had: mostly quiet, one loud
         // second.
-        let mut events: Vec<Event> = (0..10).map(|s| event(s, s, "etw.file_created", Some(1))).collect();
+        let mut events: Vec<Event> = (0..10)
+            .map(|s| event(s, s, "etw.file_created", Some(1)))
+            .collect();
         events.extend((0..30).map(|i| event(100 + i, 10, "etw.file_created", Some(1))));
 
         let anomalies = detect_rate_anomalies(&events);
@@ -239,7 +287,12 @@ mod tests {
 
     #[test]
     fn detect_rate_anomalies_is_quiet_for_a_real_steady_window() {
-        let events: Vec<Event> = (0..20).map(|s| event(s, s, "etw.file_created", Some(1))).collect();
-        assert!(detect_rate_anomalies(&events).is_empty(), "a steady one-event-per-second window has no anomaly to report");
+        let events: Vec<Event> = (0..20)
+            .map(|s| event(s, s, "etw.file_created", Some(1)))
+            .collect();
+        assert!(
+            detect_rate_anomalies(&events).is_empty(),
+            "a steady one-event-per-second window has no anomaly to report"
+        );
     }
 }

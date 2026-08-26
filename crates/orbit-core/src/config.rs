@@ -26,7 +26,10 @@ fn default_event_buffer_capacity() -> usize {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log_level: default_log_level(), event_buffer_capacity: default_event_buffer_capacity() }
+        Config {
+            log_level: default_log_level(),
+            event_buffer_capacity: default_event_buffer_capacity(),
+        }
     }
 }
 
@@ -45,7 +48,9 @@ impl Config {
     /// Core should refuse to guess at a corrupted config.
     pub fn load_or_default(path: &Path) -> io::Result<Config> {
         match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            Ok(text) => {
+                toml::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e),
         }

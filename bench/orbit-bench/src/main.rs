@@ -46,7 +46,14 @@ fn stats(mut samples: Vec<Duration>) -> Stats {
     let mean = sum / n as u32;
     let p50 = samples[n / 2];
     let p95_idx = (((n as f64) * 0.95) as usize).min(n - 1);
-    Stats { n, min: samples[0], mean, p50, p95: samples[p95_idx], max: samples[n - 1] }
+    Stats {
+        n,
+        min: samples[0],
+        mean,
+        p50,
+        p95: samples[p95_idx],
+        max: samples[n - 1],
+    }
 }
 
 fn us(d: Duration) -> String {
@@ -54,7 +61,15 @@ fn us(d: Duration) -> String {
 }
 
 fn print_stats(label: &str, s: &Stats) {
-    println!("{label:<38} n={:<5} min={:>9} p50={:>9} mean={:>9} p95={:>9} max={:>9}", s.n, us(s.min), us(s.p50), us(s.mean), us(s.p95), us(s.max));
+    println!(
+        "{label:<38} n={:<5} min={:>9} p50={:>9} mean={:>9} p95={:>9} max={:>9}",
+        s.n,
+        us(s.min),
+        us(s.p50),
+        us(s.mean),
+        us(s.p95),
+        us(s.max)
+    );
 }
 
 fn orbit_core_exe_path() -> PathBuf {
@@ -65,20 +80,29 @@ fn orbit_core_exe_path() -> PathBuf {
 }
 
 fn kill_core() {
-    let _ = std::process::Command::new("taskkill").args(["/F", "/IM", "orbit-core.exe"]).output();
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/IM", "orbit-core.exe"])
+        .output();
 }
 
 fn ping_once() -> std::io::Result<()> {
-    let name = orbit_ipc::PIPE_NAME.to_string().to_ns_name::<GenericNamespaced>()?;
+    let name = orbit_ipc::PIPE_NAME
+        .to_string()
+        .to_ns_name::<GenericNamespaced>()?;
     let mut conn = Stream::connect(name)?;
     write_message(&mut conn, &Request::new(RequestBody::Ping))?;
     let mut reader = BufReader::new(conn);
-    read_message::<_, Response>(&mut reader)?.ok_or_else(|| std::io::Error::other("orbit-core closed the connection without responding"))?;
+    read_message::<_, Response>(&mut reader)?.ok_or_else(|| {
+        std::io::Error::other("orbit-core closed the connection without responding")
+    })?;
     Ok(())
 }
 
 fn status_cpu_time_ms() -> Option<u64> {
-    let name = orbit_ipc::PIPE_NAME.to_string().to_ns_name::<GenericNamespaced>().ok()?;
+    let name = orbit_ipc::PIPE_NAME
+        .to_string()
+        .to_ns_name::<GenericNamespaced>()
+        .ok()?;
     let mut conn = Stream::connect(name).ok()?;
     write_message(&mut conn, &Request::new(RequestBody::Status)).ok()?;
     let mut reader = BufReader::new(conn);
@@ -183,7 +207,9 @@ fn bench_core_startup(n: usize) -> Stats {
         kill_core();
         std::thread::sleep(Duration::from_millis(300)); // let the named pipe actually free up
         let start = Instant::now();
-        let mut child = std::process::Command::new(&exe).spawn().expect("spawn orbit-core.exe — build the workspace first");
+        let mut child = std::process::Command::new(&exe)
+            .spawn()
+            .expect("spawn orbit-core.exe — build the workspace first");
         let ready = wait_for_ready(Duration::from_secs(10));
         let elapsed = start.elapsed();
         assert!(ready, "orbit-core.exe did not respond to Ping within 10s");
@@ -233,9 +259,11 @@ fn bench_workspace_discover_wide(n_files: usize, trials: usize) -> (Duration, St
 
     let setup_start = Instant::now();
     for i in 0..n_files {
-        std::fs::write(dir.join(format!("file{i}.txt")), b"x").expect("write a real top-level file");
+        std::fs::write(dir.join(format!("file{i}.txt")), b"x")
+            .expect("write a real top-level file");
     }
-    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").expect("write a real marker file");
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n")
+        .expect("write a real marker file");
     let setup_elapsed = setup_start.elapsed();
 
     let samples = (0..trials)
@@ -267,7 +295,9 @@ fn bench_process_snapshot_under_real_churn(extra: usize, trials: usize) -> (Stat
             children.push(child);
         }
     }
-    let visible = orbit_process::snapshot().map(|g| g.processes.len()).unwrap_or(0);
+    let visible = orbit_process::snapshot()
+        .map(|g| g.processes.len())
+        .unwrap_or(0);
 
     let samples = (0..trials)
         .map(|_| {
@@ -311,7 +341,9 @@ fn bench_process_snapshot_quiescent(extra: usize, trials: usize) -> (Stats, usiz
     // before any measurement begins, isolating count from churn.
     std::thread::sleep(Duration::from_secs(2));
 
-    let visible = orbit_process::snapshot().map(|g| g.processes.len()).unwrap_or(0);
+    let visible = orbit_process::snapshot()
+        .map(|g| g.processes.len())
+        .unwrap_or(0);
     let samples = (0..trials)
         .map(|_| {
             let start = Instant::now();
@@ -401,16 +433,27 @@ fn bench_snapshot_persistence_at_scale(n: usize) -> (Duration, Stats, Stats) {
 }
 
 fn main() {
-    println!("Orbit Performance Lab (GEN 14) — real, repeated-trial measurements on this machine\n");
+    println!(
+        "Orbit Performance Lab (GEN 14) — real, repeated-trial measurements on this machine\n"
+    );
 
     println!("=== In-process (no Core, no IPC) ===");
     print_stats("event_bus.emit (n=2000)", &bench_event_bus(2000));
 
     let repo_root = std::env::current_dir().expect("readable current directory");
-    print_stats("workspace.discover (this repo)", &bench_workspace_discover(&repo_root, 30));
+    print_stats(
+        "workspace.discover (this repo)",
+        &bench_workspace_discover(&repo_root, 30),
+    );
     print_stats("process.snapshot (Toolhelp)", &bench_process_snapshot(20));
-    print_stats("process.snapshot_connections (IP Helper)", &bench_connection_snapshot(20));
-    print_stats("snapshot.create (this repo)", &bench_snapshot_create(&repo_root, 10));
+    print_stats(
+        "process.snapshot_connections (IP Helper)",
+        &bench_connection_snapshot(20),
+    );
+    print_stats(
+        "snapshot.create (this repo)",
+        &bench_snapshot_create(&repo_root, 10),
+    );
     if let Some(s) = bench_snapshot_diff(&repo_root, 50) {
         print_stats("snapshot.diff", &s);
     }
@@ -420,13 +463,17 @@ fn main() {
 
     println!("\n=== IPC round trip (real named-pipe Ping, Core already running, n=200) ===");
     let exe = orbit_core_exe_path();
-    let mut core = std::process::Command::new(&exe).spawn().expect("spawn orbit-core.exe for the IPC benchmarks");
+    let mut core = std::process::Command::new(&exe)
+        .spawn()
+        .expect("spawn orbit-core.exe for the IPC benchmarks");
     if !wait_for_ready(Duration::from_secs(10)) {
         panic!("orbit-core.exe did not become ready");
     }
     print_stats("ipc.ping", &bench_ipc_ping(200));
 
-    println!("\n=== Core steady-state CPU overhead (real self_cpu_time_ms bracket, n=500 pings) ===");
+    println!(
+        "\n=== Core steady-state CPU overhead (real self_cpu_time_ms bracket, n=500 pings) ==="
+    );
     match bench_core_cpu_overhead(500) {
         Some((before, after, elapsed)) => {
             let delta = after.saturating_sub(before);
@@ -436,7 +483,9 @@ fn main() {
                 (delta as f64 / elapsed.as_secs_f64().max(0.001)) / 10.0
             );
         }
-        None => println!("could not read cpu_time_ms (unexpected — Status should always answer this unelevated)"),
+        None => println!(
+            "could not read cpu_time_ms (unexpected — Status should always answer this unelevated)"
+        ),
     }
 
     let _ = core.kill();
@@ -444,23 +493,36 @@ fn main() {
 
     println!("\n=== Large-scale (GEN 18) ===");
     let (setup, s) = bench_workspace_discover_wide(5000, 10);
-    println!("discover.wide setup: {} real top-level files in {:.3}s", 5000, setup.as_secs_f64());
+    println!(
+        "discover.wide setup: {} real top-level files in {:.3}s",
+        5000,
+        setup.as_secs_f64()
+    );
     print_stats("workspace.discover (5000 top-level entries)", &s);
 
     let (s, visible) = bench_process_snapshot_under_real_churn(200, 10);
     println!("process.snapshot under churn: {visible} real processes visible during the run");
-    print_stats("process.snapshot (+200 real processes, actively spawning)", &s);
+    print_stats(
+        "process.snapshot (+200 real processes, actively spawning)",
+        &s,
+    );
 
     let (s, visible) = bench_process_snapshot_quiescent(200, 10);
     println!("process.snapshot quiescent: {visible} real processes visible during the run (post-roadmap, ADR-030 -- isolates count from churn)");
-    print_stats("process.snapshot (+200 real processes, settled/quiescent)", &s);
+    print_stats(
+        "process.snapshot (+200 real processes, settled/quiescent)",
+        &s,
+    );
 
     let (s, count) = bench_connections_at_scale(500, 10);
     println!("connections.scale: {count} real TCP listeners bound");
     print_stats("process.snapshot_connections (500 real listeners)", &s);
 
     let (setup, list_s, history_s) = bench_snapshot_persistence_at_scale(300);
-    println!("snapshot.persistence setup: 300 real saved snapshots in {:.3}s", setup.as_secs_f64());
+    println!(
+        "snapshot.persistence setup: 300 real saved snapshots in {:.3}s",
+        setup.as_secs_f64()
+    );
     print_stats("snapshot.list_for_workspace (300 saved)", &list_s);
     print_stats("snapshot.history (300 saved, 299 diffs)", &history_s);
 

@@ -49,12 +49,20 @@ fn main() {
     // flag, not positional) — pulled out before the existing positional
     // parsing below, which is otherwise unchanged.
     let mut raw: Vec<String> = std::env::args().skip(1).collect();
-    let json = if let Some(pos) = raw.iter().position(|a| a == "--json") { raw.remove(pos); true } else { false };
+    let json = if let Some(pos) = raw.iter().position(|a| a == "--json") {
+        raw.remove(pos);
+        true
+    } else {
+        false
+    };
 
     let mut args = raw.into_iter();
     let command = args.next();
 
-    if matches!(command.as_deref(), Some("--help") | Some("-h") | Some("help") | None) {
+    if matches!(
+        command.as_deref(),
+        Some("--help") | Some("-h") | Some("help") | None
+    ) {
         println!("{USAGE}");
         std::process::exit(if command.is_none() { 1 } else { 0 });
     }
@@ -279,7 +287,10 @@ fn send(body: RequestBody, json: bool) -> Result<(), String> {
         // Raw ResponseBody as JSON — real, useful on its own for scripting,
         // and what the GEN 19 VS Code extension consumes instead of a
         // second wire-protocol implementation in TypeScript.
-        println!("{}", serde_json::to_string(&resp).map_err(|e| e.to_string())?);
+        println!(
+            "{}",
+            serde_json::to_string(&resp).map_err(|e| e.to_string())?
+        );
     } else {
         print(resp);
     }
@@ -295,7 +306,8 @@ fn request(body: RequestBody) -> Result<ResponseBody, String> {
         .to_string()
         .to_ns_name::<GenericNamespaced>()
         .map_err(|e| e.to_string())?;
-    let mut conn = Stream::connect(name).map_err(|e| format!("cannot reach orbit-core: {e} (is it running?)"))?;
+    let mut conn = Stream::connect(name)
+        .map_err(|e| format!("cannot reach orbit-core: {e} (is it running?)"))?;
 
     write_message(&mut conn, &Request::new(body)).map_err(|e| e.to_string())?;
 
@@ -354,7 +366,8 @@ fn reproduce(path: String, id: String, apply: bool) -> Result<(), String> {
 /// (see `orbit_snapshot`'s image-export module doc for why Docker image
 /// capture is a real, deliberately deferred sibling, not built here).
 fn image_export(path: String, out_file: String, apply: bool) -> Result<(), String> {
-    let (distro, command) = match request(RequestBody::SnapshotImageExportPlan { path, out_file })? {
+    let (distro, command) = match request(RequestBody::SnapshotImageExportPlan { path, out_file })?
+    {
         ResponseBody::SnapshotImageExportPlan { distro, command } => (distro, command),
         ResponseBody::Error { message } => {
             eprintln!("orbit-core error: {message}");
@@ -363,7 +376,9 @@ fn image_export(path: String, out_file: String, apply: bool) -> Result<(), Strin
         other => return Err(format!("unexpected response: {other:?}")),
     };
     let Some(distro) = distro else {
-        println!(r"this workspace isn't WSL-hosted (root isn't under \\wsl$\<distro>\... or \\wsl.localhost\<distro>\...) — nothing to export.");
+        println!(
+            r"this workspace isn't WSL-hosted (root isn't under \\wsl$\<distro>\... or \\wsl.localhost\<distro>\...) — nothing to export."
+        );
         return Ok(());
     };
     let Some(cmd) = command else {
@@ -371,7 +386,10 @@ fn image_export(path: String, out_file: String, apply: bool) -> Result<(), Strin
         return Ok(());
     };
     println!("workspace lives in WSL distro '{distro}'.");
-    println!("suggested: {} (bit-for-bit — full distro filesystem)", cmd.join(" "));
+    println!(
+        "suggested: {} (bit-for-bit — full distro filesystem)",
+        cmd.join(" ")
+    );
     if !apply {
         println!("\nrun again with --apply to actually run this command.");
         return Ok(());
@@ -385,8 +403,17 @@ fn image_export(path: String, out_file: String, apply: bool) -> Result<(), Strin
 /// Restores a tar `image export` produced as a brand-new distro — doesn't
 /// touch or need an existing workspace, so unlike every other `snapshot`
 /// subcommand this one takes no workspace path.
-fn image_import(in_file: String, distro_name: String, install_location: String, apply: bool) -> Result<(), String> {
-    let command = match request(RequestBody::SnapshotImageImportPlan { in_file, distro_name, install_location })? {
+fn image_import(
+    in_file: String,
+    distro_name: String,
+    install_location: String,
+    apply: bool,
+) -> Result<(), String> {
+    let command = match request(RequestBody::SnapshotImageImportPlan {
+        in_file,
+        distro_name,
+        install_location,
+    })? {
         ResponseBody::SnapshotImageImportPlan { command } => command,
         ResponseBody::Error { message } => {
             eprintln!("orbit-core error: {message}");
@@ -460,7 +487,9 @@ fn process_kill(pid: u32, confirmed: bool) -> Result<(), String> {
     }
     if let Ok(ResponseBody::Status { pid: core_pid, .. }) = request(RequestBody::Status) {
         if pid == core_pid {
-            return Err(format!("refusing to kill orbit-core.exe itself (pid {core_pid})"));
+            return Err(format!(
+                "refusing to kill orbit-core.exe itself (pid {core_pid})"
+            ));
         }
     }
 
@@ -484,7 +513,8 @@ fn process_kill(pid: u32, confirmed: bool) -> Result<(), String> {
     unsafe {
         use windows::Win32::Foundation::CloseHandle;
         use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
-        let handle = OpenProcess(PROCESS_TERMINATE, false, pid).map_err(|e| format!("cannot open pid {pid}: {e}"))?;
+        let handle = OpenProcess(PROCESS_TERMINATE, false, pid)
+            .map_err(|e| format!("cannot open pid {pid}: {e}"))?;
         let result = TerminateProcess(handle, 1);
         let _ = CloseHandle(handle);
         result.map_err(|e| format!("cannot terminate pid {pid}: {e}"))?;
@@ -517,19 +547,36 @@ fn build(cwd: String, command_args: Vec<String>, show_timeline: bool) -> Result<
         }
         other => return Err(format!("unexpected response: {other:?}")),
     };
-    println!("started '{program}' (pid {root_pid}); process-tree tracking: {}", if tracking { "active" } else { "unavailable (not running elevated)" });
+    println!(
+        "started '{program}' (pid {root_pid}); process-tree tracking: {}",
+        if tracking {
+            "active"
+        } else {
+            "unavailable (not running elevated)"
+        }
+    );
 
     // Measured here, not by Core — the CLI's own wall clock around
     // spawn/wait is real span data with no clock-sync question, and needs
     // no elevation at all. The first real build-duration number this
     // project has ever produced (docs/adr/016-build-intelligence.md).
     let start = std::time::Instant::now();
-    let status = child.wait().map_err(|e| format!("failed waiting for '{program}': {e}"))?;
+    let status = child
+        .wait()
+        .map_err(|e| format!("failed waiting for '{program}': {e}"))?;
     let elapsed = start.elapsed();
-    println!("finished in {:.2}s — exit status: {status}", elapsed.as_secs_f64());
+    println!(
+        "finished in {:.2}s — exit status: {status}",
+        elapsed.as_secs_f64()
+    );
 
     match request(RequestBody::BuildReport { root_pid })? {
-        ResponseBody::BuildReported { explanation, tracked_pid_count, elevated, timeline } => {
+        ResponseBody::BuildReported {
+            explanation,
+            tracked_pid_count,
+            elevated,
+            timeline,
+        } => {
             println!("tracked {tracked_pid_count} process(es) (elevated={elevated})");
             if show_timeline {
                 print_timeline(&timeline);
@@ -568,7 +615,9 @@ fn init(path: String) -> Result<(), String> {
     }
 
     println!("\n-- services --");
-    match request(RequestBody::Services { workspace: Some(path.clone()) })? {
+    match request(RequestBody::Services {
+        workspace: Some(path.clone()),
+    })? {
         ResponseBody::Error { message } => eprintln!("  error: {message}"),
         body => print(body),
     }
@@ -615,16 +664,30 @@ fn print_graph(g: &orbit_ipc::WorkspaceGraphInfo) {
     }
 }
 
-fn print_graph_node(g: &orbit_ipc::WorkspaceGraphInfo, idx: usize, via: &orbit_ipc::GraphEdge, depth: usize) {
+fn print_graph_node(
+    g: &orbit_ipc::WorkspaceGraphInfo,
+    idx: usize,
+    via: &orbit_ipc::GraphEdge,
+    depth: usize,
+) {
     let indent = "  ".repeat(depth);
     let label = match &g.nodes[idx] {
         orbit_ipc::GraphNode::Workspace { root } => format!("workspace {root}"),
-        orbit_ipc::GraphNode::Component { kind, evidence, detail } => match detail {
+        orbit_ipc::GraphNode::Component {
+            kind,
+            evidence,
+            detail,
+        } => match detail {
             Some(d) => format!("{kind} ({evidence}, {d})"),
             None => format!("{kind} ({evidence})"),
         },
         orbit_ipc::GraphNode::Process { pid, name } => format!("process {name} (pid {pid})"),
-        orbit_ipc::GraphNode::Service { pid, process_name, protocol, local_port } => {
+        orbit_ipc::GraphNode::Service {
+            pid,
+            process_name,
+            protocol,
+            local_port,
+        } => {
             format!("{protocol} :{local_port} (pid {pid}, {process_name})")
         }
     };
@@ -641,14 +704,28 @@ fn print_graph_dot(g: &orbit_ipc::WorkspaceGraphInfo) {
     for (i, node) in g.nodes.iter().enumerate() {
         let (label, shape) = match node {
             orbit_ipc::GraphNode::Workspace { root } => (root.clone(), "box"),
-            orbit_ipc::GraphNode::Component { kind, evidence, .. } => (format!("{kind}\\n{evidence}"), "ellipse"),
-            orbit_ipc::GraphNode::Process { pid, name } => (format!("{name}\\npid {pid}"), "diamond"),
-            orbit_ipc::GraphNode::Service { protocol, local_port, .. } => (format!("{protocol} :{local_port}"), "hexagon"),
+            orbit_ipc::GraphNode::Component { kind, evidence, .. } => {
+                (format!("{kind}\\n{evidence}"), "ellipse")
+            }
+            orbit_ipc::GraphNode::Process { pid, name } => {
+                (format!("{name}\\npid {pid}"), "diamond")
+            }
+            orbit_ipc::GraphNode::Service {
+                protocol,
+                local_port,
+                ..
+            } => (format!("{protocol} :{local_port}"), "hexagon"),
         };
-        println!("  n{i} [label=\"{}\", shape={shape}];", label.replace('"', "'"));
+        println!(
+            "  n{i} [label=\"{}\", shape={shape}];",
+            label.replace('"', "'")
+        );
     }
     for edge in &g.edges {
-        println!("  n{} -> n{} [label=\"{}\"];", edge.from, edge.to, edge.kind);
+        println!(
+            "  n{} -> n{} [label=\"{}\"];",
+            edge.from, edge.to, edge.kind
+        );
     }
     println!("}}");
 }
@@ -678,7 +755,10 @@ fn validate(path: String) -> Result<(), String> {
             (Some(_), Some(true)) => "ok".to_string(),
             (Some(d), Some(false)) => {
                 failed = true;
-                format!("FAIL   declared {d}, actual {}", s.actual.as_deref().unwrap_or("?"))
+                format!(
+                    "FAIL   declared {d}, actual {}",
+                    s.actual.as_deref().unwrap_or("?")
+                )
             }
             (Some(d), None) => {
                 failed = true;
@@ -692,7 +772,10 @@ fn validate(path: String) -> Result<(), String> {
         println!("\nvalidation FAILED for {path}");
         std::process::exit(1);
     }
-    println!("\nvalidation OK for {path} — {} component(s) checked", statuses.len());
+    println!(
+        "\nvalidation OK for {path} — {} component(s) checked",
+        statuses.len()
+    );
     Ok(())
 }
 
@@ -719,7 +802,12 @@ fn doctor(path: Option<String>) -> Result<(), String> {
         Ok(ResponseBody::Pong { pid, version }) => {
             println!("  OK   orbit-core reachable (pid={pid} v{version})");
             match request(RequestBody::Status) {
-                Ok(ResponseBody::Status { etw_process_active, etw_file_active, etw_network_active, .. }) => {
+                Ok(ResponseBody::Status {
+                    etw_process_active,
+                    etw_file_active,
+                    etw_network_active,
+                    ..
+                }) => {
                     if etw_process_active || etw_file_active || etw_network_active {
                         println!("  OK   telemetry active (process={etw_process_active} file={etw_file_active} net={etw_network_active})");
                     } else {
@@ -737,7 +825,10 @@ fn doctor(path: Option<String>) -> Result<(), String> {
 
     println!("\n-- toolchain presence --");
     for name in ["git", "docker", "wsl"] {
-        let found = std::process::Command::new(name).arg("--version").output().is_ok_and(|o| o.status.success());
+        let found = std::process::Command::new(name)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
         println!("  {:<4} {name}", if found { "OK" } else { "-" });
     }
 
@@ -751,7 +842,10 @@ fn doctor(path: Option<String>) -> Result<(), String> {
                         (Some(_), Some(true)) => "OK".to_string(),
                         (Some(d), Some(false)) => {
                             issues += 1;
-                            format!("FAIL declared {d}, actual {}", s.actual.as_deref().unwrap_or("?"))
+                            format!(
+                                "FAIL declared {d}, actual {}",
+                                s.actual.as_deref().unwrap_or("?")
+                            )
                         }
                         (Some(d), None) => {
                             issues += 1;
@@ -766,7 +860,9 @@ fn doctor(path: Option<String>) -> Result<(), String> {
         }
 
         println!("\n-- services: {path} --");
-        match request(RequestBody::Services { workspace: Some(path.clone()) }) {
+        match request(RequestBody::Services {
+            workspace: Some(path.clone()),
+        }) {
             Ok(ResponseBody::Services { services }) => {
                 if services.is_empty() {
                     println!("  (nothing listening)");
@@ -780,7 +876,14 @@ fn doctor(path: Option<String>) -> Result<(), String> {
         }
     }
 
-    println!("\n{}", if issues == 0 { "no issues found".to_string() } else { format!("{issues} issue(s) found") });
+    println!(
+        "\n{}",
+        if issues == 0 {
+            "no issues found".to_string()
+        } else {
+            format!("{issues} issue(s) found")
+        }
+    );
     if issues > 0 {
         std::process::exit(1);
     }
@@ -808,15 +911,26 @@ fn process_tree(workspace: Option<String>) -> Result<(), String> {
     // truly top-level or its parent is outside the current filter/already
     // exited (§36's "parent already exited is not an inconsistency",
     // applied identically here).
-    let mut roots: Vec<&orbit_ipc::ProcessInfo> = processes.iter().filter(|p| !pids.contains(&p.ppid) || p.ppid == p.pid).collect();
+    let mut roots: Vec<&orbit_ipc::ProcessInfo> = processes
+        .iter()
+        .filter(|p| !pids.contains(&p.ppid) || p.ppid == p.pid)
+        .collect();
     roots.sort_by_key(|p| p.pid);
 
-    fn print_node(p: &orbit_ipc::ProcessInfo, all: &[orbit_ipc::ProcessInfo], depth: usize, seen: &mut std::collections::HashSet<u32>) {
+    fn print_node(
+        p: &orbit_ipc::ProcessInfo,
+        all: &[orbit_ipc::ProcessInfo],
+        depth: usize,
+        seen: &mut std::collections::HashSet<u32>,
+    ) {
         if !seen.insert(p.pid) {
             return; // guards against a malformed/self-referential ppid cycle
         }
         println!("{}{} (pid={})", "  ".repeat(depth), p.name, p.pid);
-        let mut children: Vec<&orbit_ipc::ProcessInfo> = all.iter().filter(|c| c.ppid == p.pid && c.pid != p.pid).collect();
+        let mut children: Vec<&orbit_ipc::ProcessInfo> = all
+            .iter()
+            .filter(|c| c.ppid == p.pid && c.pid != p.pid)
+            .collect();
         children.sort_by_key(|c| c.pid);
         for c in children {
             print_node(c, all, depth + 1, seen);
@@ -849,14 +963,34 @@ fn process_inspect(pid: u32) -> Result<(), String> {
             println!("ppid:        {}", p.ppid);
             println!("name:        {}", p.name);
             println!("threads:     {}", p.thread_count);
-            println!("working set: {}", p.working_set_bytes.map(|b| format!("{}K", b / 1024)).unwrap_or_else(|| "?".to_string()));
-            println!("cpu time:    {}", p.cpu_time_ms.map(|ms| format!("{ms}ms")).unwrap_or_else(|| "?".to_string()));
+            println!(
+                "working set: {}",
+                p.working_set_bytes
+                    .map(|b| format!("{}K", b / 1024))
+                    .unwrap_or_else(|| "?".to_string())
+            );
+            println!(
+                "cpu time:    {}",
+                p.cpu_time_ms
+                    .map(|ms| format!("{ms}ms"))
+                    .unwrap_or_else(|| "?".to_string())
+            );
             println!("image path:  {}", p.image_path.as_deref().unwrap_or("?"));
-            let children: Vec<&orbit_ipc::ProcessInfo> = processes.iter().filter(|c| c.ppid == pid && c.pid != pid).collect();
+            let children: Vec<&orbit_ipc::ProcessInfo> = processes
+                .iter()
+                .filter(|c| c.ppid == pid && c.pid != pid)
+                .collect();
             if children.is_empty() {
                 println!("children:    (none)");
             } else {
-                println!("children:    {}", children.iter().map(|c| format!("{} (pid={})", c.name, c.pid)).collect::<Vec<_>>().join(", "));
+                println!(
+                    "children:    {}",
+                    children
+                        .iter()
+                        .map(|c| format!("{} (pid={})", c.name, c.pid))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
             }
             Ok(())
         }
@@ -884,8 +1018,17 @@ fn memory_top(workspace: Option<String>, n: usize) -> Result<(), String> {
 
     println!("{:<10} {:<8} {:<24} PATH", "WORKING SET", "PID", "NAME");
     for p in processes.into_iter().take(n) {
-        let rss = p.working_set_bytes.map(|b| format!("{}K", b / 1024)).unwrap_or_else(|| "?".to_string());
-        println!("{:<10} {:<8} {:<24} {}", rss, p.pid, p.name, p.image_path.as_deref().unwrap_or("?"));
+        let rss = p
+            .working_set_bytes
+            .map(|b| format!("{}K", b / 1024))
+            .unwrap_or_else(|| "?".to_string());
+        println!(
+            "{:<10} {:<8} {:<24} {}",
+            rss,
+            p.pid,
+            p.name,
+            p.image_path.as_deref().unwrap_or("?")
+        );
     }
     Ok(())
 }
@@ -916,8 +1059,17 @@ fn cpu_top(workspace: Option<String>, n: usize) -> Result<(), String> {
 
     println!("{:<12} {:<8} {:<24} PATH", "CPU TIME", "PID", "NAME");
     for p in processes.into_iter().take(n) {
-        let cpu = p.cpu_time_ms.map(|ms| format!("{ms}ms")).unwrap_or_else(|| "?".to_string());
-        println!("{:<12} {:<8} {:<24} {}", cpu, p.pid, p.name, p.image_path.as_deref().unwrap_or("?"));
+        let cpu = p
+            .cpu_time_ms
+            .map(|ms| format!("{ms}ms"))
+            .unwrap_or_else(|| "?".to_string());
+        println!(
+            "{:<12} {:<8} {:<24} {}",
+            cpu,
+            p.pid,
+            p.name,
+            p.image_path.as_deref().unwrap_or("?")
+        );
     }
     Ok(())
 }
@@ -956,7 +1108,10 @@ fn fs_hotspots(workspace: Option<String>, limit: usize) -> Result<(), String> {
         // this against a live Core (workflow discipline): a loose
         // `starts_with("etw.file")` prefix matched `etw.file_unavailable`
         // too, and its error text got counted as a "path."
-        if !matches!(e.operation.as_str(), "etw.file_created" | "etw.file_deleted" | "etw.file_other") {
+        if !matches!(
+            e.operation.as_str(),
+            "etw.file_created" | "etw.file_deleted" | "etw.file_other"
+        ) {
             continue;
         }
         // Real bug caught running the actual binary against this dev
@@ -966,7 +1121,11 @@ fn fs_hotspots(workspace: Option<String>, limit: usize) -> Result<(), String> {
         // trailing fragment ("Files\BraveSoftware\..."). Split on the
         // *first* space only — pid is never renumbered mid-string, so
         // everything after it is the real path, spaces and all.
-        if let Some(path) = e.detail.as_deref().and_then(|d| d.split_once(' ').map(|(_, rest)| rest)) {
+        if let Some(path) = e
+            .detail
+            .as_deref()
+            .and_then(|d| d.split_once(' ').map(|(_, rest)| rest))
+        {
             *counts.entry(path.to_string()).or_insert(0) += 1;
         }
     }
@@ -1028,7 +1187,10 @@ fn net_bandwidth(workspace: Option<String>, limit: usize) -> Result<(), String> 
         let bytes: u64 = e
             .detail
             .as_deref()
-            .and_then(|d| d.split_whitespace().find_map(|tok| tok.strip_prefix("bytes=")))
+            .and_then(|d| {
+                d.split_whitespace()
+                    .find_map(|tok| tok.strip_prefix("bytes="))
+            })
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         let entry = by_pid.entry(pid).or_default();
@@ -1055,16 +1217,36 @@ fn net_bandwidth(workspace: Option<String>, limit: usize) -> Result<(), String> 
 
 fn print(body: ResponseBody) {
     match body {
-        ResponseBody::Pong { pid, version } => println!("pong from orbit-core (pid {pid}, v{version})"),
-        ResponseBody::WorkspaceId { id, root } => println!("workspace id: {id}\n         root: {root}"),
-        ResponseBody::Status { pid, uptime_secs, version, etw_process_active, etw_file_active, etw_network_active, cpu_time_ms } => {
+        ResponseBody::Pong { pid, version } => {
+            println!("pong from orbit-core (pid {pid}, v{version})")
+        }
+        ResponseBody::WorkspaceId { id, root } => {
+            println!("workspace id: {id}\n         root: {root}")
+        }
+        ResponseBody::Status {
+            pid,
+            uptime_secs,
+            version,
+            etw_process_active,
+            etw_file_active,
+            etw_network_active,
+            cpu_time_ms,
+        } => {
             // Not always "not running elevated" — a stale ETW session left
             // behind by a force-killed prior Core can also cause this
             // (orbit-etw now self-heals that one case automatically; see
             // its `is_already_exist` comment). If it's still inactive after
             // that, "orbit events" carries the real reported cause.
-            let fmt = |active: bool| if active { "active" } else { "unavailable (see 'orbit events' for the real cause)" };
-            let cpu = cpu_time_ms.map(|ms| format!("{ms}ms")).unwrap_or_else(|| "?".to_string());
+            let fmt = |active: bool| {
+                if active {
+                    "active"
+                } else {
+                    "unavailable (see 'orbit events' for the real cause)"
+                }
+            };
+            let cpu = cpu_time_ms
+                .map(|ms| format!("{ms}ms"))
+                .unwrap_or_else(|| "?".to_string());
             println!(
                 "orbit-core pid={pid} version={version} uptime={uptime_secs}s cpu_time={cpu} etw.process={} etw.file={} etw.net={}",
                 fmt(etw_process_active),
@@ -1085,9 +1267,15 @@ fn print(body: ResponseBody) {
             }
         }
         ResponseBody::ProcessList { processes } => {
-            println!("{:<8} {:<8} {:<7} {:<24} {:>10}  PATH", "PID", "PPID", "THREADS", "NAME", "RSS");
+            println!(
+                "{:<8} {:<8} {:<7} {:<24} {:>10}  PATH",
+                "PID", "PPID", "THREADS", "NAME", "RSS"
+            );
             for p in processes {
-                let rss = p.working_set_bytes.map(|b| format!("{}K", b / 1024)).unwrap_or_else(|| "?".to_string());
+                let rss = p
+                    .working_set_bytes
+                    .map(|b| format!("{}K", b / 1024))
+                    .unwrap_or_else(|| "?".to_string());
                 println!(
                     "{:<8} {:<8} {:<7} {:<24} {:>10}  {}",
                     p.pid,
@@ -1100,14 +1288,24 @@ fn print(body: ResponseBody) {
             }
         }
         ResponseBody::NetConnections { connections } => {
-            println!("{:<5} {:<8} {:<21} {:<21} {:<12}  ", "PROTO", "PID", "LOCAL", "REMOTE", "STATE");
+            println!(
+                "{:<5} {:<8} {:<21} {:<21} {:<12}  ",
+                "PROTO", "PID", "LOCAL", "REMOTE", "STATE"
+            );
             for c in connections {
                 let local = format!("{}:{}", c.local_addr, c.local_port);
                 let remote = match (c.remote_addr, c.remote_port) {
                     (Some(a), Some(p)) => format!("{a}:{p}"),
                     _ => "-".to_string(),
                 };
-                println!("{:<5} {:<8} {:<21} {:<21} {:<12}", c.protocol, c.pid, local, remote, c.state.as_deref().unwrap_or("-"));
+                println!(
+                    "{:<5} {:<8} {:<21} {:<21} {:<12}",
+                    c.protocol,
+                    c.pid,
+                    local,
+                    remote,
+                    c.state.as_deref().unwrap_or("-")
+                );
             }
         }
         ResponseBody::Environment { root, statuses } => {
@@ -1123,14 +1321,23 @@ fn print(body: ResponseBody) {
                     Some(false) => "mismatch",
                     None => "unknown",
                 };
-                let pm = s.package_manager.map(|pm| format!(" pm={pm}")).unwrap_or_default();
-                println!("  {:<8} declared={:<12} actual={:<40} {}{}", s.kind, declared, actual, verdict, pm);
+                let pm = s
+                    .package_manager
+                    .map(|pm| format!(" pm={pm}"))
+                    .unwrap_or_default();
+                println!(
+                    "  {:<8} declared={:<12} actual={:<40} {}{}",
+                    s.kind, declared, actual, verdict, pm
+                );
             }
         }
         ResponseBody::Services { services } => {
-            println!("{:<8} {:<24} {:<5} {}", "PID", "PROCESS", "PROTO", "LISTENING ON");
+            println!("{:<8} {:<24} {:<5} LISTENING ON", "PID", "PROCESS", "PROTO");
             for s in services {
-                println!("{:<8} {:<24} {:<5} {}:{}", s.pid, s.process_name, s.protocol, s.local_addr, s.local_port);
+                println!(
+                    "{:<8} {:<24} {:<5} {}:{}",
+                    s.pid, s.process_name, s.protocol, s.local_addr, s.local_port
+                );
             }
         }
         ResponseBody::SnapshotCreated { snapshot, path } => {
@@ -1148,11 +1355,24 @@ fn print(body: ResponseBody) {
         ResponseBody::SnapshotShown { snapshot } => print_snapshot(&snapshot),
         ResponseBody::SnapshotReproducePlan { steps } => print_reproduction_steps(&steps),
         ResponseBody::SnapshotImageExportPlan { distro, command } => {
-            println!("distro: {}", distro.as_deref().unwrap_or("(not WSL-hosted)"));
-            println!("command: {}", command.map(|c| c.join(" ")).unwrap_or_else(|| "(none available)".to_string()));
+            println!(
+                "distro: {}",
+                distro.as_deref().unwrap_or("(not WSL-hosted)")
+            );
+            println!(
+                "command: {}",
+                command
+                    .map(|c| c.join(" "))
+                    .unwrap_or_else(|| "(none available)".to_string())
+            );
         }
         ResponseBody::SnapshotImageImportPlan { command } => {
-            println!("command: {}", command.map(|c| c.join(" ")).unwrap_or_else(|| "(none available)".to_string()));
+            println!(
+                "command: {}",
+                command
+                    .map(|c| c.join(" "))
+                    .unwrap_or_else(|| "(none available)".to_string())
+            );
         }
         ResponseBody::SnapshotDiffed { diff } => print_diff(&diff),
         ResponseBody::SnapshotHistory { entries } => {
@@ -1166,20 +1386,34 @@ fn print(body: ResponseBody) {
         }
         ResponseBody::Diagnosis { explanation } => print_explanation(&explanation),
         ResponseBody::BuildStarted { tracking } => println!("tracking: {tracking}"),
-        ResponseBody::BuildReported { explanation, tracked_pid_count, elevated, .. } => {
+        ResponseBody::BuildReported {
+            explanation,
+            tracked_pid_count,
+            elevated,
+            ..
+        } => {
             println!("tracked {tracked_pid_count} process(es) (elevated={elevated})");
             print_explanation(&explanation);
         }
         ResponseBody::Events { events, stats } => {
-            println!("events: received={} dropped={} buffered={}/{}", stats.received, stats.dropped, stats.buffered, stats.capacity);
+            println!(
+                "events: received={} dropped={} buffered={}/{}",
+                stats.received, stats.dropped, stats.buffered, stats.capacity
+            );
             if stats.dropped > 0 {
                 println!("  warning: {} event(s) evicted before being read (buffer too small, or drained too rarely)", stats.dropped);
             }
             for e in events {
                 let ws = e.workspace.as_deref().unwrap_or("-");
-                let pid = e.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".to_string());
+                let pid = e
+                    .pid
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| "-".to_string());
                 let detail = e.detail.as_deref().unwrap_or("");
-                println!("  [{:>5}] {:<24} pid={:<8} ws={:<20} {}", e.id, e.operation, pid, ws, detail);
+                println!(
+                    "  [{:>5}] {:<24} pid={:<8} ws={:<20} {}",
+                    e.id, e.operation, pid, ws, detail
+                );
             }
         }
         ResponseBody::Graph { graph } => print_graph(&graph),
@@ -1196,17 +1430,32 @@ fn print_reproduction_steps(steps: &[orbit_ipc::ReproductionStepInfo]) {
         return;
     }
     for step in steps {
-        println!("{}: snapshot had {}, you have {}", step.kind, step.snapshot_version.as_deref().unwrap_or("-"), step.current_version.as_deref().unwrap_or("-"));
+        println!(
+            "{}: snapshot had {}, you have {}",
+            step.kind,
+            step.snapshot_version.as_deref().unwrap_or("-"),
+            step.current_version.as_deref().unwrap_or("-")
+        );
         match &step.command {
-            Some(cmd) if step.exact => println!("  suggested: {} (bit-for-bit — pinned exact release)", cmd.join(" ")),
+            Some(cmd) if step.exact => println!(
+                "  suggested: {} (bit-for-bit — pinned exact release)",
+                cmd.join(" ")
+            ),
             Some(cmd) => println!("  suggested: {}", cmd.join(" ")),
-            None => println!("  (no known safe command for this ecosystem yet — reproduce manually)"),
+            None => {
+                println!("  (no known safe command for this ecosystem yet — reproduce manually)")
+            }
         }
     }
 }
 
 fn print_explanation(e: &orbit_ipc::ExplanationInfo) {
-    println!("diagnosis for workspace: {}", e.workspace.as_deref().unwrap_or("(unfiltered — every process)"));
+    println!(
+        "diagnosis for workspace: {}",
+        e.workspace
+            .as_deref()
+            .unwrap_or("(unfiltered — every process)")
+    );
     println!("total events: {}", e.total_events);
     if let (Some(start), Some(end)) = (e.window_start_ms, e.window_end_ms) {
         println!("window: {start}ms .. {end}ms (unix epoch)");
@@ -1221,8 +1470,16 @@ fn print_explanation(e: &orbit_ipc::ExplanationInfo) {
         println!("by process:");
         for p in &e.by_pid {
             let name = p.process_name.as_deref().unwrap_or("?");
-            let cats = p.by_category.iter().map(|(c, n)| format!("{c}={n}")).collect::<Vec<_>>().join(", ");
-            println!("  pid={:<8} {:<20} {:>5} events ({cats})", p.pid, name, p.event_count);
+            let cats = p
+                .by_category
+                .iter()
+                .map(|(c, n)| format!("{c}={n}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!(
+                "  pid={:<8} {:<20} {:>5} events ({cats})",
+                p.pid, name, p.event_count
+            );
         }
     }
     if e.anomalies.is_empty() {
@@ -1248,8 +1505,17 @@ fn print_timeline(events: &[orbit_ipc::EventInfo]) {
     let t0 = events[0].timestamp_ms;
     println!("{:<8} {:<8} {:<24} DETAIL", "T+MS", "PID", "OPERATION");
     for e in events {
-        let pid = e.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".to_string());
-        println!("{:<8} {:<8} {:<24} {}", e.timestamp_ms.saturating_sub(t0), pid, e.operation, e.detail.as_deref().unwrap_or(""));
+        let pid = e
+            .pid
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "-".to_string());
+        println!(
+            "{:<8} {:<8} {:<24} {}",
+            e.timestamp_ms.saturating_sub(t0),
+            pid,
+            e.operation,
+            e.detail.as_deref().unwrap_or("")
+        );
     }
 }
 
@@ -1258,14 +1524,27 @@ fn print_snapshot(s: &orbit_ipc::SnapshotInfo) {
     println!("  branch: {}", s.git_branch.as_deref().unwrap_or("-"));
     println!("  commit: {}", s.git_commit.as_deref().unwrap_or("-"));
     for c in &s.components {
-        let pm = c.package_manager.as_deref().map(|pm| format!(" pm={pm}")).unwrap_or_default();
-        println!("  {:<8} declared={:<12} actual={:<40}{}", c.kind, c.declared_version.as_deref().unwrap_or("-"), c.actual_version.as_deref().unwrap_or("-"), pm);
+        let pm = c
+            .package_manager
+            .as_deref()
+            .map(|pm| format!(" pm={pm}"))
+            .unwrap_or_default();
+        println!(
+            "  {:<8} declared={:<12} actual={:<40}{}",
+            c.kind,
+            c.declared_version.as_deref().unwrap_or("-"),
+            c.actual_version.as_deref().unwrap_or("-"),
+            pm
+        );
     }
     for p in &s.processes {
         println!("  process pid={:<8} {}", p.pid, p.name);
     }
     for sv in &s.services {
-        println!("  service {} {} :{}", sv.process_name, sv.protocol, sv.local_port);
+        println!(
+            "  service {} {} :{}",
+            sv.process_name, sv.protocol, sv.local_port
+        );
     }
     for (name, hash) in &s.lockfiles {
         println!("  lockfile {name} {hash}");
@@ -1282,8 +1561,13 @@ fn print_snapshot(s: &orbit_ipc::SnapshotInfo) {
 /// Fragments\Orbit\profile.json`) — the "installed from the web" case
 /// Microsoft's docs describe, since Orbit isn't Store-packaged.
 fn terminal_install() -> Result<(), String> {
-    let local_app_data = std::env::var("LOCALAPPDATA").map_err(|_| "LOCALAPPDATA is not set".to_string())?;
-    let dir = std::path::Path::new(&local_app_data).join("Microsoft").join("Windows Terminal").join("Fragments").join("Orbit");
+    let local_app_data =
+        std::env::var("LOCALAPPDATA").map_err(|_| "LOCALAPPDATA is not set".to_string())?;
+    let dir = std::path::Path::new(&local_app_data)
+        .join("Microsoft")
+        .join("Windows Terminal")
+        .join("Fragments")
+        .join("Orbit");
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
 
     // A profile that opens a normal shell but shows Orbit's live status the
@@ -1311,7 +1595,11 @@ fn terminal_install() -> Result<(), String> {
 fn print_diff(diff: &orbit_ipc::SnapshotDiffInfo) {
     fn print_change(label: &str, change: &Option<(Option<String>, Option<String>)>) {
         match change {
-            Some((before, after)) => println!("  {label}: {} -> {}", before.as_deref().unwrap_or("-"), after.as_deref().unwrap_or("-")),
+            Some((before, after)) => println!(
+                "  {label}: {} -> {}",
+                before.as_deref().unwrap_or("-"),
+                after.as_deref().unwrap_or("-")
+            ),
             None => println!("  {label}: unchanged"),
         }
     }

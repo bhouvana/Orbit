@@ -105,7 +105,15 @@ pub struct Snapshot {
 /// conventional lockfile; `requirements.txt` (pip, no true lock semantics)
 /// is deliberately not included here, matching `orbit_workspace`'s own
 /// restraint about not treating unpinned files as authoritative.
-const LOCKFILES: &[&str] = &["Cargo.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "poetry.lock", "Pipfile.lock", "go.sum"];
+const LOCKFILES: &[&str] = &[
+    "Cargo.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "poetry.lock",
+    "Pipfile.lock",
+    "go.sum",
+];
 
 /// Hash (stdlib `DefaultHasher`, hex string — same non-cryptographic,
 /// filesystem-safe-uniqueness use `default_storage_dir` already makes) the
@@ -133,24 +141,42 @@ fn lockfile_hashes(root: &Path) -> Vec<(String, String)> {
 pub fn create(root: &Path) -> io::Result<Snapshot> {
     let canonical = root.canonicalize()?;
     let graph = orbit_workspace::discover(&canonical)?;
-    let git_branch = graph.components.iter().find(|c| c.kind == orbit_workspace::ComponentKind::Git).and_then(|c| c.detail.clone());
+    let git_branch = graph
+        .components
+        .iter()
+        .find(|c| c.kind == orbit_workspace::ComponentKind::Git)
+        .and_then(|c| c.detail.clone());
     let git_commit = orbit_workspace::git_commit(&canonical);
-    let components = orbit_workspace::environment(&graph).into_iter().map(to_component_snapshot).collect();
+    let components = orbit_workspace::environment(&graph)
+        .into_iter()
+        .map(to_component_snapshot)
+        .collect();
 
     let (processes, services) = match orbit_process::snapshot() {
         Ok(pgraph) => {
             let workspace_procs = pgraph.for_workspace(&canonical);
             let processes: Vec<ProcessSnapshot> = workspace_procs
                 .iter()
-                .map(|p| ProcessSnapshot { pid: p.pid, name: p.name.clone(), image_path: p.image_path.as_ref().map(|ip| ip.display().to_string()) })
+                .map(|p| ProcessSnapshot {
+                    pid: p.pid,
+                    name: p.name.clone(),
+                    image_path: p.image_path.as_ref().map(|ip| ip.display().to_string()),
+                })
                 .collect();
-            let names: std::collections::HashMap<u32, &str> = workspace_procs.iter().map(|p| (p.pid, p.name.as_str())).collect();
+            let names: std::collections::HashMap<u32, &str> = workspace_procs
+                .iter()
+                .map(|p| (p.pid, p.name.as_str()))
+                .collect();
             let services = orbit_process::snapshot_connections()
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|c| c.state == Some(orbit_process::TcpState::Listen))
                 .filter_map(|c| {
-                    names.get(&c.pid).map(|name| ServiceSnapshot { process_name: name.to_string(), protocol: c.protocol.as_str().to_string(), local_port: c.local_port })
+                    names.get(&c.pid).map(|name| ServiceSnapshot {
+                        process_name: name.to_string(),
+                        protocol: c.protocol.as_str().to_string(),
+                        local_port: c.local_port,
+                    })
                 })
                 .collect();
             (processes, services)
@@ -158,7 +184,10 @@ pub fn create(root: &Path) -> io::Result<Snapshot> {
         Err(_) => (Vec::new(), Vec::new()),
     };
 
-    let taken_at_unix = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let taken_at_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let lockfiles = lockfile_hashes(&canonical);
     Ok(Snapshot {
         id: taken_at_unix.to_string(),
@@ -174,7 +203,12 @@ pub fn create(root: &Path) -> io::Result<Snapshot> {
 }
 
 fn to_component_snapshot(s: orbit_workspace::ToolchainStatus) -> ComponentSnapshot {
-    ComponentSnapshot { kind: s.kind.as_str().to_string(), declared_version: s.declared, actual_version: s.actual, package_manager: s.package_manager }
+    ComponentSnapshot {
+        kind: s.kind.as_str().to_string(),
+        declared_version: s.declared,
+        actual_version: s.actual,
+        package_manager: s.package_manager,
+    }
 }
 
 /// `%LOCALAPPDATA%\Orbit\snapshots\<hashed-workspace-root>\` — mirrors
@@ -203,7 +237,8 @@ pub fn default_storage_dir(workspace_root: &Path) -> PathBuf {
 pub fn save(snapshot: &Snapshot, dir: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}.json", snapshot.id));
-    let json = serde_json::to_string_pretty(snapshot).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let json = serde_json::to_string_pretty(snapshot)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     fs::write(&path, json)?;
     Ok(path)
 }
@@ -220,7 +255,14 @@ pub fn load(dir: &Path, id: &str) -> io::Result<Snapshot> {
 /// `Config::load_or_default` already established.
 pub fn list_for_workspace(dir: &Path) -> io::Result<Vec<String>> {
     let mut ids = match fs::read_dir(dir) {
-        Ok(entries) => entries.filter_map(|e| e.ok()).filter_map(|e| e.path().file_stem().and_then(|s| s.to_str().map(str::to_string))).collect::<Vec<_>>(),
+        Ok(entries) => entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                e.path()
+                    .file_stem()
+                    .and_then(|s| s.to_str().map(str::to_string))
+            })
+            .collect::<Vec<_>>(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e),
     };
@@ -252,17 +294,34 @@ pub struct SnapshotDiff {
 /// goes through the same generic `diff_by_key` instead of bespoke
 /// added/removed logic per field.
 pub fn diff(a: &Snapshot, b: &Snapshot) -> SnapshotDiff {
-    let git_branch = (a.git_branch != b.git_branch).then(|| (a.git_branch.clone(), b.git_branch.clone()));
-    let git_commit = (a.git_commit != b.git_commit).then(|| (a.git_commit.clone(), b.git_commit.clone()));
+    let git_branch =
+        (a.git_branch != b.git_branch).then(|| (a.git_branch.clone(), b.git_branch.clone()));
+    let git_commit =
+        (a.git_commit != b.git_commit).then(|| (a.git_commit.clone(), b.git_commit.clone()));
 
-    let (components_added, components_removed) = diff_by_key(&a.components, &b.components, |c| c.kind.clone());
-    let (processes_added, processes_removed) = diff_by_key(&a.processes, &b.processes, |p| p.name.clone());
-    let (services_added, services_removed) = diff_by_key(&a.services, &b.services, |s| format!("{}:{}", s.protocol, s.local_port));
+    let (components_added, components_removed) =
+        diff_by_key(&a.components, &b.components, |c| c.kind.clone());
+    let (processes_added, processes_removed) =
+        diff_by_key(&a.processes, &b.processes, |p| p.name.clone());
+    let (services_added, services_removed) = diff_by_key(&a.services, &b.services, |s| {
+        format!("{}:{}", s.protocol, s.local_port)
+    });
 
-    let a_locks: std::collections::HashMap<&str, &str> = a.lockfiles.iter().map(|(n, h)| (n.as_str(), h.as_str())).collect();
-    let b_locks: std::collections::HashMap<&str, &str> = b.lockfiles.iter().map(|(n, h)| (n.as_str(), h.as_str())).collect();
-    let mut dependencies_changed: Vec<String> =
-        LOCKFILES.iter().filter(|name| a_locks.get(*name) != b_locks.get(*name)).map(|s| s.to_string()).collect();
+    let a_locks: std::collections::HashMap<&str, &str> = a
+        .lockfiles
+        .iter()
+        .map(|(n, h)| (n.as_str(), h.as_str()))
+        .collect();
+    let b_locks: std::collections::HashMap<&str, &str> = b
+        .lockfiles
+        .iter()
+        .map(|(n, h)| (n.as_str(), h.as_str()))
+        .collect();
+    let mut dependencies_changed: Vec<String> = LOCKFILES
+        .iter()
+        .filter(|name| a_locks.get(*name) != b_locks.get(*name))
+        .map(|s| s.to_string())
+        .collect();
     dependencies_changed.sort();
 
     SnapshotDiff {
@@ -294,7 +353,11 @@ pub fn history(dir: &Path) -> io::Result<Vec<SnapshotHistoryEntry>> {
     for pair in ids.windows(2) {
         let a = load(dir, &pair[0])?;
         let b = load(dir, &pair[1])?;
-        entries.push(SnapshotHistoryEntry { from_id: pair[0].clone(), to_id: pair[1].clone(), diff: diff(&a, &b) });
+        entries.push(SnapshotHistoryEntry {
+            from_id: pair[0].clone(),
+            to_id: pair[1].clone(),
+            diff: diff(&a, &b),
+        });
     }
     Ok(entries)
 }
@@ -314,7 +377,11 @@ pub struct SnapshotHistoryEntry {
 /// add+remove, not an update — good enough for this generation's "what's
 /// different" milestone, not a general-purpose diff engine. Sorted for
 /// deterministic output (`HashSet` iteration order isn't).
-fn diff_by_key<T, K: Eq + Hash + Clone + Ord>(a: &[T], b: &[T], key: impl Fn(&T) -> K) -> (Vec<K>, Vec<K>) {
+fn diff_by_key<T, K: Eq + Hash + Clone + Ord>(
+    a: &[T],
+    b: &[T],
+    key: impl Fn(&T) -> K,
+) -> (Vec<K>, Vec<K>) {
     let a_keys: HashSet<K> = a.iter().map(&key).collect();
     let b_keys: HashSet<K> = b.iter().map(&key).collect();
     let mut added: Vec<K> = b_keys.difference(&a_keys).cloned().collect();
@@ -379,11 +446,22 @@ pub fn reproduction_plan(snapshot: &Snapshot, root: &Path) -> io::Result<Reprodu
         .components
         .iter()
         .filter_map(|c| {
-            let current_version = live.iter().find(|l| l.kind.as_str() == c.kind).and_then(|l| l.actual.clone());
+            let current_version = live
+                .iter()
+                .find(|l| l.kind.as_str() == c.kind)
+                .and_then(|l| l.actual.clone());
             (c.actual_version != current_version).then(|| {
                 let (command, exact) = reproduction_command(&c.kind, c.actual_version.as_deref())
-                    .map_or((None, false), |(program, args, exact)| (Some((program, args)), exact));
-                ReproductionStep { kind: c.kind.clone(), snapshot_version: c.actual_version.clone(), current_version, command, exact }
+                    .map_or((None, false), |(program, args, exact)| {
+                        (Some((program, args)), exact)
+                    });
+                ReproductionStep {
+                    kind: c.kind.clone(),
+                    snapshot_version: c.actual_version.clone(),
+                    current_version,
+                    command,
+                    exact,
+                }
             })
         })
         .collect();
@@ -403,7 +481,10 @@ pub fn reproduction_plan(snapshot: &Snapshot, root: &Path) -> io::Result<Reprodu
 /// gap still shows in `ReproductionStep`, just without an executable
 /// command (see `docs/adr/010-environment-reproduction.md`). The returned
 /// `bool` is `ReproductionStep::exact` — see its doc comment.
-fn reproduction_command(kind: &str, target_version: Option<&str>) -> Option<(String, Vec<String>, bool)> {
+fn reproduction_command(
+    kind: &str,
+    target_version: Option<&str>,
+) -> Option<(String, Vec<String>, bool)> {
     if kind != "rust" {
         return None;
     }
@@ -412,7 +493,11 @@ fn reproduction_command(kind: &str, target_version: Option<&str>) -> Option<(Str
         return None;
     }
     let exact = is_exact_version(&version);
-    Some(("rustup".to_string(), vec!["install".to_string(), version], exact))
+    Some((
+        "rustup".to_string(),
+        vec!["install".to_string(), version],
+        exact,
+    ))
 }
 
 /// `true` only for a well-formed `major.minor.patch` (all-digit segments,
@@ -421,7 +506,10 @@ fn reproduction_command(kind: &str, target_version: Option<&str>) -> Option<(Str
 /// latest patch of this minor happens to be today."
 fn is_exact_version(v: &str) -> bool {
     let parts: Vec<&str> = v.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()))
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// A real, cheap, non-mutating presence probe — the program's own
@@ -429,7 +517,10 @@ fn is_exact_version(v: &str) -> bool {
 /// never a shell, never a guess based on a well-known install path (which
 /// would be wrong the moment someone installs it somewhere else).
 fn is_on_path(program: &str) -> bool {
-    std::process::Command::new(program).arg("--version").output().is_ok_and(|o| o.status.success())
+    std::process::Command::new(program)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
 }
 
 /// Extract the full dotted numeric version from a free-form string (e.g.
@@ -440,7 +531,9 @@ fn is_on_path(program: &str) -> bool {
 fn full_version_key(raw: &str) -> Option<String> {
     let start = raw.find(|c: char| c.is_ascii_digit())?;
     let rest = &raw[start..];
-    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(rest.len());
     let token = rest[..end].trim_end_matches('.');
     (!token.is_empty()).then(|| token.to_string())
 }
@@ -484,7 +577,16 @@ fn full_version_key(raw: &str) -> Option<String> {
 /// confirmed present (`is_on_path` — the same non-mutating presence probe
 /// `reproduction_command` already uses for `rustup`).
 pub fn image_export_command(distro: &str, out_file: &Path) -> Option<(String, Vec<String>)> {
-    is_on_path("wsl").then(|| ("wsl".to_string(), vec!["--export".to_string(), distro.to_string(), out_file.display().to_string()]))
+    is_on_path("wsl").then(|| {
+        (
+            "wsl".to_string(),
+            vec![
+                "--export".to_string(),
+                distro.to_string(),
+                out_file.display().to_string(),
+            ],
+        )
+    })
 }
 
 /// `Some(("wsl", ["--import", new_distro_name, install_location, in_file]))`
@@ -493,9 +595,21 @@ pub fn image_export_command(distro: &str, out_file: &Path) -> Option<(String, Ve
 /// operation, same reasoning `rustup install` being additive (not
 /// replacing the active default) already established for the toolchain
 /// case.
-pub fn image_import_command(new_distro_name: &str, install_location: &Path, in_file: &Path) -> Option<(String, Vec<String>)> {
+pub fn image_import_command(
+    new_distro_name: &str,
+    install_location: &Path,
+    in_file: &Path,
+) -> Option<(String, Vec<String>)> {
     is_on_path("wsl").then(|| {
-        ("wsl".to_string(), vec!["--import".to_string(), new_distro_name.to_string(), install_location.display().to_string(), in_file.display().to_string()])
+        (
+            "wsl".to_string(),
+            vec![
+                "--import".to_string(),
+                new_distro_name.to_string(),
+                install_location.display().to_string(),
+                in_file.display().to_string(),
+            ],
+        )
     })
 }
 
@@ -508,7 +622,8 @@ mod tests {
 
     fn temp_dir(test: &str) -> PathBuf {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("orbit-gen10-{test}-{}-{n}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("orbit-gen10-{test}-{}-{n}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -529,14 +644,26 @@ mod tests {
         let a = temp_dir("dsd-a");
         let b = temp_dir("dsd-b");
 
-        assert_eq!(default_storage_dir(&a), default_storage_dir(&a), "same root must hash to the same directory every time");
-        assert_ne!(default_storage_dir(&a), default_storage_dir(&b), "different roots must not collide");
+        assert_eq!(
+            default_storage_dir(&a),
+            default_storage_dir(&a),
+            "same root must hash to the same directory every time"
+        );
+        assert_ne!(
+            default_storage_dir(&a),
+            default_storage_dir(&b),
+            "different roots must not collide"
+        );
     }
 
     #[test]
     fn save_then_load_round_trips_a_real_snapshot() {
         let dir = temp_dir("roundtrip");
-        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\nrust-version = \"1.70\"\n").unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"x\"\nrust-version = \"1.70\"\n",
+        )
+        .unwrap();
         let snapshot = create(&dir).unwrap();
         let storage = temp_dir("roundtrip-storage");
 
@@ -550,7 +677,11 @@ mod tests {
 
     #[test]
     fn list_for_workspace_with_no_snapshots_yet_is_an_empty_list_not_an_error() {
-        let storage = std::env::temp_dir().join(format!("orbit-gen10-never-created-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+        let storage = std::env::temp_dir().join(format!(
+            "orbit-gen10-never-created-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
         assert_eq!(list_for_workspace(&storage).unwrap(), Vec::<String>::new());
     }
 
@@ -602,12 +733,18 @@ mod tests {
 
         let d = diff(&a, &b);
 
-        assert_eq!(d.git_branch, Some((Some("main".to_string()), Some("feature/x".to_string()))));
+        assert_eq!(
+            d.git_branch,
+            Some((Some("main".to_string()), Some("feature/x".to_string())))
+        );
     }
 
     #[test]
     fn full_version_key_extracts_the_precise_version() {
-        assert_eq!(full_version_key("rustc 1.75.0 (...)").as_deref(), Some("1.75.0"));
+        assert_eq!(
+            full_version_key("rustc 1.75.0 (...)").as_deref(),
+            Some("1.75.0")
+        );
         assert_eq!(full_version_key("no digits here"), None);
     }
 
@@ -616,8 +753,13 @@ mod tests {
         // Not mocked: this dev machine really has rustup, confirmed
         // separately (`rustup --version` → `rustup 1.29.0`) before this
         // generation's design committed to it as the one verified manager.
-        assert!(is_on_path("rustup"), "rustup must be found on a machine known to have it");
-        assert!(!is_on_path("orbit-gen11-definitely-not-a-real-binary-8f3c1a"));
+        assert!(
+            is_on_path("rustup"),
+            "rustup must be found on a machine known to have it"
+        );
+        assert!(!is_on_path(
+            "orbit-gen11-definitely-not-a-real-binary-8f3c1a"
+        ));
     }
 
     #[test]
@@ -626,29 +768,58 @@ mod tests {
         // `wsl --list --verbose` -> real Ubuntu/docker-desktop distros)
         // before this generation's image export/import design committed
         // to it.
-        assert!(is_on_path("wsl"), "wsl.exe must be found on a machine known to have WSL installed");
+        assert!(
+            is_on_path("wsl"),
+            "wsl.exe must be found on a machine known to have WSL installed"
+        );
     }
 
     #[test]
     fn image_export_command_is_real_for_this_dev_machines_wsl() {
-        let (program, args) = image_export_command("Ubuntu", Path::new(r"C:\temp\ubuntu.tar")).expect("wsl.exe is really on this machine's PATH");
+        let (program, args) = image_export_command("Ubuntu", Path::new(r"C:\temp\ubuntu.tar"))
+            .expect("wsl.exe is really on this machine's PATH");
         assert_eq!(program, "wsl");
-        assert_eq!(args, vec!["--export".to_string(), "Ubuntu".to_string(), r"C:\temp\ubuntu.tar".to_string()]);
+        assert_eq!(
+            args,
+            vec![
+                "--export".to_string(),
+                "Ubuntu".to_string(),
+                r"C:\temp\ubuntu.tar".to_string()
+            ]
+        );
     }
 
     #[test]
     fn image_import_command_is_real_for_this_dev_machines_wsl() {
-        let (program, args) = image_import_command("UbuntuCopy", Path::new(r"C:\wsl\ubuntu-copy"), Path::new(r"C:\temp\ubuntu.tar")).expect("wsl.exe is really on this machine's PATH");
+        let (program, args) = image_import_command(
+            "UbuntuCopy",
+            Path::new(r"C:\wsl\ubuntu-copy"),
+            Path::new(r"C:\temp\ubuntu.tar"),
+        )
+        .expect("wsl.exe is really on this machine's PATH");
         assert_eq!(program, "wsl");
-        assert_eq!(args, vec!["--import".to_string(), "UbuntuCopy".to_string(), r"C:\wsl\ubuntu-copy".to_string(), r"C:\temp\ubuntu.tar".to_string()]);
+        assert_eq!(
+            args,
+            vec![
+                "--import".to_string(),
+                "UbuntuCopy".to_string(),
+                r"C:\wsl\ubuntu-copy".to_string(),
+                r"C:\temp\ubuntu.tar".to_string()
+            ]
+        );
     }
 
     #[test]
     fn reproduction_command_offers_rustup_install_for_a_real_version_mismatch() {
-        let (program, args, exact) = reproduction_command("rust", Some("rustc 1.75.0 (f6e511eec 2024-10-15)")).expect("rustup is really on this machine's PATH");
+        let (program, args, exact) =
+            reproduction_command("rust", Some("rustc 1.75.0 (f6e511eec 2024-10-15)"))
+                .expect("rustup is really on this machine's PATH");
         assert_eq!(program, "rustup");
         assert_eq!(args, vec!["install".to_string(), "1.75.0".to_string()]);
-        assert!(exact, "a full major.minor.patch version pinned via rustup is a real bit-for-bit guarantee");
+        assert!(
+            exact,
+            "a full major.minor.patch version pinned via rustup is a real bit-for-bit guarantee"
+        );
     }
 
     #[test]
@@ -672,7 +843,10 @@ mod tests {
 
         let plan = reproduction_plan(&snapshot, &dir).unwrap();
 
-        assert!(plan.steps.is_empty(), "a snapshot taken against the current live environment must show no drift");
+        assert!(
+            plan.steps.is_empty(),
+            "a snapshot taken against the current live environment must show no drift"
+        );
     }
 
     #[test]
@@ -690,11 +864,21 @@ mod tests {
 
         let plan = reproduction_plan(&snapshot, &dir).unwrap();
 
-        let step = plan.steps.iter().find(|s| s.kind == "rust").expect("a real version mismatch must produce a step");
-        let (program, args) = step.command.as_ref().expect("rustup is really on this machine's PATH");
+        let step = plan
+            .steps
+            .iter()
+            .find(|s| s.kind == "rust")
+            .expect("a real version mismatch must produce a step");
+        let (program, args) = step
+            .command
+            .as_ref()
+            .expect("rustup is really on this machine's PATH");
         assert_eq!(program, "rustup");
         assert_eq!(args, &vec!["install".to_string(), "1.0.0".to_string()]);
-        assert!(step.exact, "a full x.y.z version via rustup is a real bit-for-bit guarantee");
+        assert!(
+            step.exact,
+            "a full x.y.z version via rustup is a real bit-for-bit guarantee"
+        );
     }
 
     // --- GEN 15: lockfile hashing, dependency diff, history ---
@@ -706,7 +890,10 @@ mod tests {
 
         let snapshot = create(&dir).unwrap();
 
-        assert!(snapshot.lockfiles.iter().any(|(name, _)| name == "Cargo.lock"));
+        assert!(snapshot
+            .lockfiles
+            .iter()
+            .any(|(name, _)| name == "Cargo.lock"));
     }
 
     #[test]
@@ -734,7 +921,10 @@ mod tests {
 
         let loaded = load(&storage, "1700000000").unwrap();
 
-        assert!(loaded.lockfiles.is_empty(), "#[serde(default)] must fill in an empty Vec for a pre-GEN-15 file");
+        assert!(
+            loaded.lockfiles.is_empty(),
+            "#[serde(default)] must fill in an empty Vec for a pre-GEN-15 file"
+        );
     }
 
     #[test]
@@ -742,7 +932,11 @@ mod tests {
         let dir = temp_dir("lockfile-diff");
         fs::write(dir.join("Cargo.lock"), "version 1\n").unwrap();
         let before = create(&dir).unwrap();
-        fs::write(dir.join("Cargo.lock"), "version 2, real different content\n").unwrap();
+        fs::write(
+            dir.join("Cargo.lock"),
+            "version 2, real different content\n",
+        )
+        .unwrap();
         let after = create(&dir).unwrap();
 
         let d = diff(&before, &after);
@@ -764,7 +958,11 @@ mod tests {
 
     #[test]
     fn history_of_zero_or_one_snapshot_is_empty_not_an_error() {
-        let never_created = std::env::temp_dir().join(format!("orbit-gen15-never-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+        let never_created = std::env::temp_dir().join(format!(
+            "orbit-gen15-never-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
         assert!(history(&never_created).unwrap().is_empty());
 
         let dir = temp_dir("history-source-one");
@@ -772,7 +970,10 @@ mod tests {
         let snapshot = create(&dir).unwrap();
         save(&snapshot, &storage).unwrap();
 
-        assert!(history(&storage).unwrap().is_empty(), "one snapshot has nothing to compare against yet");
+        assert!(
+            history(&storage).unwrap().is_empty(),
+            "one snapshot has nothing to compare against yet"
+        );
     }
 
     #[test]
@@ -797,12 +998,22 @@ mod tests {
 
         let entries = history(&storage).unwrap();
 
-        assert_eq!(entries.len(), 2, "three snapshots produce two consecutive transitions");
+        assert_eq!(
+            entries.len(),
+            2,
+            "three snapshots produce two consecutive transitions"
+        );
         assert_eq!(entries[0].from_id, "1000");
         assert_eq!(entries[0].to_id, "2000");
-        assert_eq!(entries[0].diff.git_branch, Some((Some("main".to_string()), Some("feature/x".to_string()))));
+        assert_eq!(
+            entries[0].diff.git_branch,
+            Some((Some("main".to_string()), Some("feature/x".to_string())))
+        );
         assert_eq!(entries[1].from_id, "2000");
         assert_eq!(entries[1].to_id, "3000");
-        assert!(entries[1].diff.git_branch.is_none(), "branch didn't change between s2 and s3");
+        assert!(
+            entries[1].diff.git_branch.is_none(),
+            "branch didn't change between s2 and s3"
+        );
     }
 }

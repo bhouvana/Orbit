@@ -35,7 +35,9 @@ fn roundtrip(name: &str, req: Request) -> Response {
     let mut conn = connect(name);
     write_message(&mut conn, &req).unwrap();
     let mut reader = BufReader::new(conn);
-    read_message(&mut reader).unwrap().expect("server closed without responding")
+    read_message(&mut reader)
+        .unwrap()
+        .expect("server closed without responding")
 }
 
 #[test]
@@ -70,9 +72,17 @@ fn workspace_id_is_stable_across_equivalent_path_spellings() {
     start_server(name.clone());
     let dir = std::env::temp_dir();
 
-    let resp1 = roundtrip(&name, Request::new(RequestBody::WorkspaceId { path: dir.display().to_string() }));
+    let resp1 = roundtrip(
+        &name,
+        Request::new(RequestBody::WorkspaceId {
+            path: dir.display().to_string(),
+        }),
+    );
     let dotted = dir.join(".").display().to_string();
-    let resp2 = roundtrip(&name, Request::new(RequestBody::WorkspaceId { path: dotted }));
+    let resp2 = roundtrip(
+        &name,
+        Request::new(RequestBody::WorkspaceId { path: dotted }),
+    );
 
     let id1 = match resp1.body {
         ResponseBody::WorkspaceId { id, .. } => id,
@@ -82,7 +92,10 @@ fn workspace_id_is_stable_across_equivalent_path_spellings() {
         ResponseBody::WorkspaceId { id, .. } => id,
         other => panic!("expected WorkspaceId, got {other:?}"),
     };
-    assert_eq!(id1, id2, "same directory via different path spellings must yield the same workspace id");
+    assert_eq!(
+        id1, id2,
+        "same directory via different path spellings must yield the same workspace id"
+    );
 }
 
 #[test]
@@ -92,7 +105,9 @@ fn workspace_id_for_a_missing_path_is_an_error_response_not_a_crash() {
 
     let resp = roundtrip(
         &name,
-        Request::new(RequestBody::WorkspaceId { path: "Z:\\definitely-does-not-exist-8f3c1a".to_string() }),
+        Request::new(RequestBody::WorkspaceId {
+            path: "Z:\\definitely-does-not-exist-8f3c1a".to_string(),
+        }),
     );
 
     assert!(matches!(resp.body, ResponseBody::Error { .. }));
@@ -106,7 +121,9 @@ fn malformed_request_gets_an_error_response_and_the_server_keeps_serving() {
     let mut conn = connect(&name);
     conn.write_all(b"not json\n").unwrap();
     let mut reader = BufReader::new(conn);
-    let resp: Response = read_message(&mut reader).unwrap().expect("server closed without responding");
+    let resp: Response = read_message(&mut reader)
+        .unwrap()
+        .expect("server closed without responding");
     assert!(matches!(resp.body, ResponseBody::Error { .. }));
 
     // The server must still accept new connections after a malformed one.
@@ -122,7 +139,12 @@ fn workspace_discover_reports_components_for_a_recognized_workspace() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
 
-    let resp = roundtrip(&name, Request::new(RequestBody::WorkspaceDiscover { path: dir.display().to_string() }));
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::WorkspaceDiscover {
+            path: dir.display().to_string(),
+        }),
+    );
     std::fs::remove_dir_all(&dir).ok();
 
     match resp.body {
@@ -140,7 +162,9 @@ fn workspace_discover_for_a_missing_path_is_an_error_response_not_a_crash() {
 
     let resp = roundtrip(
         &name,
-        Request::new(RequestBody::WorkspaceDiscover { path: "Z:\\definitely-does-not-exist-8f3c1a".to_string() }),
+        Request::new(RequestBody::WorkspaceDiscover {
+            path: "Z:\\definitely-does-not-exist-8f3c1a".to_string(),
+        }),
     );
 
     assert!(matches!(resp.body, ResponseBody::Error { .. }));
@@ -154,16 +178,37 @@ fn graph_reports_a_typed_workspace_node_plus_component_node_for_a_recognized_wor
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
 
-    let resp = roundtrip(&name, Request::new(RequestBody::Graph { path: dir.display().to_string() }));
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::Graph {
+            path: dir.display().to_string(),
+        }),
+    );
     std::fs::remove_dir_all(&dir).ok();
 
     match resp.body {
         ResponseBody::Graph { graph } => {
-            assert!(matches!(graph.nodes[0], orbit_ipc::GraphNode::Workspace { .. }), "node 0 must be the workspace root");
-            let has_rust_component = graph.nodes.iter().any(|n| matches!(n, orbit_ipc::GraphNode::Component { kind, .. } if kind == "rust"));
-            assert!(has_rust_component, "expected a rust Component node, got {:?}", graph.nodes);
-            let has_root_edge = graph.edges.iter().any(|e| e.from == 0 && e.kind == "has_component");
-            assert!(has_root_edge, "expected a has_component edge from the root node, got {:?}", graph.edges);
+            assert!(
+                matches!(graph.nodes[0], orbit_ipc::GraphNode::Workspace { .. }),
+                "node 0 must be the workspace root"
+            );
+            let has_rust_component = graph.nodes.iter().any(
+                |n| matches!(n, orbit_ipc::GraphNode::Component { kind, .. } if kind == "rust"),
+            );
+            assert!(
+                has_rust_component,
+                "expected a rust Component node, got {:?}",
+                graph.nodes
+            );
+            let has_root_edge = graph
+                .edges
+                .iter()
+                .any(|e| e.from == 0 && e.kind == "has_component");
+            assert!(
+                has_root_edge,
+                "expected a has_component edge from the root node, got {:?}",
+                graph.edges
+            );
         }
         other => panic!("expected Graph, got {other:?}"),
     }
@@ -174,7 +219,12 @@ fn graph_for_a_missing_path_is_an_error_response_not_a_crash() {
     let name = unique_pipe_name("graph-missing");
     start_server(name.clone());
 
-    let resp = roundtrip(&name, Request::new(RequestBody::Graph { path: "Z:\\definitely-does-not-exist-8f3c1a".to_string() }));
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::Graph {
+            path: "Z:\\definitely-does-not-exist-8f3c1a".to_string(),
+        }),
+    );
 
     assert!(matches!(resp.body, ResponseBody::Error { .. }));
 }
@@ -184,7 +234,10 @@ fn process_list_includes_this_test_process() {
     let name = unique_pipe_name("ps");
     start_server(name.clone());
 
-    let resp = roundtrip(&name, Request::new(RequestBody::ProcessList { workspace: None }));
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::ProcessList { workspace: None }),
+    );
 
     match resp.body {
         ResponseBody::ProcessList { processes } => {
@@ -201,7 +254,9 @@ fn process_list_filtered_by_a_bogus_workspace_path_is_an_empty_list_not_an_error
 
     let resp = roundtrip(
         &name,
-        Request::new(RequestBody::ProcessList { workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()) }),
+        Request::new(RequestBody::ProcessList {
+            workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()),
+        }),
     );
 
     match resp.body {
@@ -216,7 +271,13 @@ fn events_reports_recorded_ipc_activity() {
     start_server(name.clone());
 
     let _ = roundtrip(&name, Request::new(RequestBody::Ping));
-    let resp = roundtrip(&name, Request::new(RequestBody::Events { limit: 10, workspace: None }));
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::Events {
+            limit: 10,
+            workspace: None,
+        }),
+    );
 
     match resp.body {
         ResponseBody::Events { events, stats } => {
@@ -232,17 +293,35 @@ fn an_events_query_does_not_observe_its_own_event() {
     let name = unique_pipe_name("events-self");
     start_server(name.clone());
 
-    let first = roundtrip(&name, Request::new(RequestBody::Events { limit: 10, workspace: None }));
+    let first = roundtrip(
+        &name,
+        Request::new(RequestBody::Events {
+            limit: 10,
+            workspace: None,
+        }),
+    );
     let first_events = match first.body {
         ResponseBody::Events { events, .. } => events,
         other => panic!("expected Events, got {other:?}"),
     };
-    assert!(!first_events.iter().any(|e| e.operation == "ipc.events"), "a query must not see the event it itself generates");
+    assert!(
+        !first_events.iter().any(|e| e.operation == "ipc.events"),
+        "a query must not see the event it itself generates"
+    );
 
-    let second = roundtrip(&name, Request::new(RequestBody::Events { limit: 10, workspace: None }));
+    let second = roundtrip(
+        &name,
+        Request::new(RequestBody::Events {
+            limit: 10,
+            workspace: None,
+        }),
+    );
     match second.body {
         ResponseBody::Events { events, .. } => {
-            assert!(events.iter().any(|e| e.operation == "ipc.events"), "a later query must see the earlier query's recorded event");
+            assert!(
+                events.iter().any(|e| e.operation == "ipc.events"),
+                "a later query must see the earlier query's recorded event"
+            );
         }
         other => panic!("expected Events, got {other:?}"),
     }
@@ -259,20 +338,47 @@ fn etw_traces_unavailable_without_elevation_are_reported_not_a_crash() {
         // ADR-006/ADR-007) — asserting the real, observed value, not a
         // hoped-for one. If this suite ever runs elevated, these assertions
         // failing is itself the useful signal that the environment changed.
-        ResponseBody::Status { etw_process_active, etw_file_active, etw_network_active, cpu_time_ms, .. } => {
-            assert!(!etw_process_active, "etw_process_active should be false without elevation");
-            assert!(!etw_file_active, "etw_file_active should be false without elevation");
-            assert!(!etw_network_active, "etw_network_active should be false without elevation");
-            assert!(cpu_time_ms.is_some(), "Core must always be able to read its own CPU time");
+        ResponseBody::Status {
+            etw_process_active,
+            etw_file_active,
+            etw_network_active,
+            cpu_time_ms,
+            ..
+        } => {
+            assert!(
+                !etw_process_active,
+                "etw_process_active should be false without elevation"
+            );
+            assert!(
+                !etw_file_active,
+                "etw_file_active should be false without elevation"
+            );
+            assert!(
+                !etw_network_active,
+                "etw_network_active should be false without elevation"
+            );
+            assert!(
+                cpu_time_ms.is_some(),
+                "Core must always be able to read its own CPU time"
+            );
         }
         other => panic!("expected Status, got {other:?}"),
     }
 
-    let events_resp = roundtrip(&name, Request::new(RequestBody::Events { limit: 50, workspace: None }));
+    let events_resp = roundtrip(
+        &name,
+        Request::new(RequestBody::Events {
+            limit: 50,
+            workspace: None,
+        }),
+    );
     match events_resp.body {
         ResponseBody::Events { events, .. } => {
             assert!(events.iter().any(|e| e.operation == "etw.process_unavailable"), "an unelevated Core must record why the process trace didn't start, not stay silent");
-            assert!(events.iter().any(|e| e.operation == "etw.file_unavailable"), "an unelevated Core must record why the file trace didn't start, not stay silent");
+            assert!(
+                events.iter().any(|e| e.operation == "etw.file_unavailable"),
+                "an unelevated Core must record why the file trace didn't start, not stay silent"
+            );
             assert!(events.iter().any(|e| e.operation == "etw.net_unavailable"), "an unelevated Core must record why the network trace didn't start, not stay silent");
         }
         other => panic!("expected Events, got {other:?}"),
@@ -283,15 +389,21 @@ fn etw_traces_unavailable_without_elevation_are_reported_not_a_crash() {
 fn net_connections_includes_a_listener_this_test_opens() {
     let name = unique_pipe_name("net");
     start_server(name.clone());
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a real ephemeral listener");
+    let listener =
+        std::net::TcpListener::bind("127.0.0.1:0").expect("bind a real ephemeral listener");
     let port = listener.local_addr().unwrap().port();
 
-    let resp = roundtrip(&name, Request::new(RequestBody::NetConnections { workspace: None }));
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::NetConnections { workspace: None }),
+    );
 
     match resp.body {
         ResponseBody::NetConnections { connections } => {
             assert!(
-                connections.iter().any(|c| c.pid == std::process::id() && c.local_port == port && c.protocol == "tcp"),
+                connections.iter().any(|c| c.pid == std::process::id()
+                    && c.local_port == port
+                    && c.protocol == "tcp"),
                 "this test's own listener on port {port} must appear in NetConnections"
             );
         }
@@ -306,7 +418,9 @@ fn net_connections_filtered_by_a_bogus_workspace_path_is_an_empty_list_not_an_er
 
     let resp = roundtrip(
         &name,
-        Request::new(RequestBody::NetConnections { workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()) }),
+        Request::new(RequestBody::NetConnections {
+            workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()),
+        }),
     );
 
     match resp.body {
@@ -328,7 +442,10 @@ fn events_filtered_by_a_bogus_workspace_path_is_an_empty_list_not_an_error() {
 
     let resp = roundtrip(
         &name,
-        Request::new(RequestBody::Events { limit: 50, workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()) }),
+        Request::new(RequestBody::Events {
+            limit: 50,
+            workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()),
+        }),
     );
 
     match resp.body {
@@ -345,12 +462,23 @@ fn environment_reports_a_real_rust_toolchain_status_for_this_repo() {
     // fixture built for the test.
     let root = std::env::current_dir().unwrap();
 
-    let resp = roundtrip(&name, Request::new(RequestBody::Environment { path: root.display().to_string() }));
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::Environment {
+            path: root.display().to_string(),
+        }),
+    );
 
     match resp.body {
         ResponseBody::Environment { statuses, .. } => {
-            let rust = statuses.iter().find(|s| s.kind == "rust").expect("this repo's own Cargo.toml must be detected");
-            assert!(rust.actual.is_some(), "this dev machine really has rustc installed");
+            let rust = statuses
+                .iter()
+                .find(|s| s.kind == "rust")
+                .expect("this repo's own Cargo.toml must be detected");
+            assert!(
+                rust.actual.is_some(),
+                "this dev machine really has rustc installed"
+            );
         }
         other => panic!("expected Environment, got {other:?}"),
     }
@@ -363,7 +491,9 @@ fn environment_for_a_missing_path_is_an_error_response_not_a_crash() {
 
     let resp = roundtrip(
         &name,
-        Request::new(RequestBody::Environment { path: "Z:\\definitely-does-not-exist-8f3c1a".to_string() }),
+        Request::new(RequestBody::Environment {
+            path: "Z:\\definitely-does-not-exist-8f3c1a".to_string(),
+        }),
     );
 
     assert!(matches!(resp.body, ResponseBody::Error { .. }));
@@ -373,15 +503,21 @@ fn environment_for_a_missing_path_is_an_error_response_not_a_crash() {
 fn services_includes_a_real_listener_this_test_opens() {
     let name = unique_pipe_name("services");
     start_server(name.clone());
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a real ephemeral listener");
+    let listener =
+        std::net::TcpListener::bind("127.0.0.1:0").expect("bind a real ephemeral listener");
     let port = listener.local_addr().unwrap().port();
 
-    let resp = roundtrip(&name, Request::new(RequestBody::Services { workspace: None }));
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::Services { workspace: None }),
+    );
 
     match resp.body {
         ResponseBody::Services { services } => {
             assert!(
-                services.iter().any(|s| s.pid == std::process::id() && s.local_port == port),
+                services
+                    .iter()
+                    .any(|s| s.pid == std::process::id() && s.local_port == port),
                 "this test's own listener must appear as a service, named after its owning process"
             );
         }
@@ -397,7 +533,9 @@ fn services_filtered_by_a_bogus_workspace_path_is_an_empty_list_not_an_error() {
 
     let resp = roundtrip(
         &name,
-        Request::new(RequestBody::Services { workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()) }),
+        Request::new(RequestBody::Services {
+            workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()),
+        }),
     );
 
     match resp.body {
@@ -407,8 +545,14 @@ fn services_filtered_by_a_bogus_workspace_path_is_an_empty_list_not_an_error() {
 }
 
 fn temp_snapshot_workspace(test: &str) -> std::path::PathBuf {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("orbit-gen10-ipc-{test}-{}-{nanos}", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "orbit-gen10-ipc-{test}-{}-{nanos}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -420,7 +564,12 @@ fn snapshot_create_then_list_then_show_round_trips_over_real_ipc() {
     let dir = temp_snapshot_workspace("create");
     std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
 
-    let create_resp = roundtrip(&name, Request::new(RequestBody::SnapshotCreate { path: dir.display().to_string() }));
+    let create_resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotCreate {
+            path: dir.display().to_string(),
+        }),
+    );
     let (id, path) = match create_resp.body {
         ResponseBody::SnapshotCreated { snapshot, path } => {
             assert!(snapshot.components.iter().any(|c| c.kind == "rust"));
@@ -428,15 +577,29 @@ fn snapshot_create_then_list_then_show_round_trips_over_real_ipc() {
         }
         other => panic!("expected SnapshotCreated, got {other:?}"),
     };
-    assert!(std::path::Path::new(&path).is_file(), "the snapshot must really be written to disk at the reported path");
+    assert!(
+        std::path::Path::new(&path).is_file(),
+        "the snapshot must really be written to disk at the reported path"
+    );
 
-    let list_resp = roundtrip(&name, Request::new(RequestBody::SnapshotList { path: dir.display().to_string() }));
+    let list_resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotList {
+            path: dir.display().to_string(),
+        }),
+    );
     match list_resp.body {
         ResponseBody::SnapshotList { ids } => assert_eq!(ids, vec![id.clone()]),
         other => panic!("expected SnapshotList, got {other:?}"),
     }
 
-    let show_resp = roundtrip(&name, Request::new(RequestBody::SnapshotShow { path: dir.display().to_string(), id: id.clone() }));
+    let show_resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotShow {
+            path: dir.display().to_string(),
+            id: id.clone(),
+        }),
+    );
     match show_resp.body {
         ResponseBody::SnapshotShown { snapshot } => assert_eq!(snapshot.id, id),
         other => panic!("expected SnapshotShown, got {other:?}"),
@@ -448,7 +611,12 @@ fn snapshot_create_for_a_missing_path_is_an_error_response_not_a_crash() {
     let name = unique_pipe_name("snap-missing");
     start_server(name.clone());
 
-    let resp = roundtrip(&name, Request::new(RequestBody::SnapshotCreate { path: "Z:\\definitely-does-not-exist-8f3c1a".to_string() }));
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotCreate {
+            path: "Z:\\definitely-does-not-exist-8f3c1a".to_string(),
+        }),
+    );
 
     assert!(matches!(resp.body, ResponseBody::Error { .. }));
 }
@@ -459,7 +627,13 @@ fn snapshot_show_of_an_unknown_id_is_an_error_response_not_a_crash() {
     start_server(name.clone());
     let dir = temp_snapshot_workspace("show-missing");
 
-    let resp = roundtrip(&name, Request::new(RequestBody::SnapshotShow { path: dir.display().to_string(), id: "99999999999".to_string() }));
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotShow {
+            path: dir.display().to_string(),
+            id: "99999999999".to_string(),
+        }),
+    );
 
     assert!(matches!(resp.body, ResponseBody::Error { .. }));
 }
@@ -471,7 +645,12 @@ fn snapshot_diff_reports_a_real_component_change_between_two_saved_snapshots() {
     let dir = temp_snapshot_workspace("diff");
 
     // First snapshot: no components yet.
-    let first = roundtrip(&name, Request::new(RequestBody::SnapshotCreate { path: dir.display().to_string() }));
+    let first = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotCreate {
+            path: dir.display().to_string(),
+        }),
+    );
     let id_a = match first.body {
         ResponseBody::SnapshotCreated { snapshot, .. } => snapshot.id,
         other => panic!("expected SnapshotCreated, got {other:?}"),
@@ -488,8 +667,14 @@ fn snapshot_diff_reports_a_real_component_change_between_two_saved_snapshots() {
     let storage_dir = orbit_snapshot::default_storage_dir(&dir.canonicalize().unwrap());
     orbit_snapshot::save(&second, &storage_dir).unwrap();
 
-    let diff_resp =
-        roundtrip(&name, Request::new(RequestBody::SnapshotDiff { path: dir.display().to_string(), id_a: id_a.clone(), id_b: second.id.clone() }));
+    let diff_resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotDiff {
+            path: dir.display().to_string(),
+            id_a: id_a.clone(),
+            id_b: second.id.clone(),
+        }),
+    );
 
     match diff_resp.body {
         ResponseBody::SnapshotDiffed { diff } => {
@@ -507,7 +692,12 @@ fn snapshot_reproduce_plan_offers_a_real_rustup_command_over_ipc() {
     let dir = temp_snapshot_workspace("repro");
     std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
 
-    let create_resp = roundtrip(&name, Request::new(RequestBody::SnapshotCreate { path: dir.display().to_string() }));
+    let create_resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotCreate {
+            path: dir.display().to_string(),
+        }),
+    );
     let id = match create_resp.body {
         ResponseBody::SnapshotCreated { snapshot, .. } => snapshot.id,
         other => panic!("expected SnapshotCreated, got {other:?}"),
@@ -526,14 +716,36 @@ fn snapshot_reproduce_plan_offers_a_real_rustup_command_over_ipc() {
     }
     orbit_snapshot::save(&snapshot, &storage_dir).unwrap();
 
-    let resp = roundtrip(&name, Request::new(RequestBody::SnapshotReproducePlan { path: dir.display().to_string(), id: snapshot.id.clone() }));
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotReproducePlan {
+            path: dir.display().to_string(),
+            id: snapshot.id.clone(),
+        }),
+    );
 
     match resp.body {
         ResponseBody::SnapshotReproducePlan { steps } => {
-            let rust = steps.iter().find(|s| s.kind == "rust").expect("a real version mismatch must produce a step");
-            assert_eq!(rust.snapshot_version.as_deref(), Some("rustc 1.0.0 (definitely-not-installed)"));
-            let cmd = rust.command.as_ref().expect("rustup is really on this machine's PATH");
-            assert_eq!(cmd, &vec!["rustup".to_string(), "install".to_string(), "1.0.0".to_string()]);
+            let rust = steps
+                .iter()
+                .find(|s| s.kind == "rust")
+                .expect("a real version mismatch must produce a step");
+            assert_eq!(
+                rust.snapshot_version.as_deref(),
+                Some("rustc 1.0.0 (definitely-not-installed)")
+            );
+            let cmd = rust
+                .command
+                .as_ref()
+                .expect("rustup is really on this machine's PATH");
+            assert_eq!(
+                cmd,
+                &vec![
+                    "rustup".to_string(),
+                    "install".to_string(),
+                    "1.0.0".to_string()
+                ]
+            );
             assert!(rust.exact, "a full x.y.z version via rustup is a real bit-for-bit guarantee, over real IPC too");
         }
         other => panic!("expected SnapshotReproducePlan, got {other:?}"),
@@ -546,7 +758,13 @@ fn snapshot_reproduce_plan_for_an_unknown_id_is_an_error_response_not_a_crash() 
     start_server(name.clone());
     let dir = temp_snapshot_workspace("repro-missing");
 
-    let resp = roundtrip(&name, Request::new(RequestBody::SnapshotReproducePlan { path: dir.display().to_string(), id: "99999999999".to_string() }));
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotReproducePlan {
+            path: dir.display().to_string(),
+            id: "99999999999".to_string(),
+        }),
+    );
 
     assert!(matches!(resp.body, ResponseBody::Error { .. }));
 }
@@ -566,14 +784,29 @@ fn snapshot_image_export_plan_detects_a_real_wsl_distro_over_ipc() {
 
     let resp = roundtrip(
         &name,
-        Request::new(RequestBody::SnapshotImageExportPlan { path: r"\\wsl$\Ubuntu\".to_string(), out_file: r"D:\WSL\test-export.tar".to_string() }),
+        Request::new(RequestBody::SnapshotImageExportPlan {
+            path: r"\\wsl$\Ubuntu\".to_string(),
+            out_file: r"D:\WSL\test-export.tar".to_string(),
+        }),
     );
 
     match resp.body {
         ResponseBody::SnapshotImageExportPlan { distro, command } => {
-            assert_eq!(distro.as_deref(), Some("Ubuntu"), "a real WSL-hosted path must resolve its real distro name");
+            assert_eq!(
+                distro.as_deref(),
+                Some("Ubuntu"),
+                "a real WSL-hosted path must resolve its real distro name"
+            );
             let cmd = command.expect("wsl.exe is really on this machine's PATH");
-            assert_eq!(cmd, vec!["wsl".to_string(), "--export".to_string(), "Ubuntu".to_string(), r"D:\WSL\test-export.tar".to_string()]);
+            assert_eq!(
+                cmd,
+                vec![
+                    "wsl".to_string(),
+                    "--export".to_string(),
+                    "Ubuntu".to_string(),
+                    r"D:\WSL\test-export.tar".to_string()
+                ]
+            );
         }
         other => panic!("expected SnapshotImageExportPlan, got {other:?}"),
     }
@@ -589,7 +822,10 @@ fn snapshot_image_export_plan_reports_no_distro_for_an_ordinary_windows_workspac
 
     let resp = roundtrip(
         &name,
-        Request::new(RequestBody::SnapshotImageExportPlan { path: root.display().to_string(), out_file: r"C:\temp\out.tar".to_string() }),
+        Request::new(RequestBody::SnapshotImageExportPlan {
+            path: root.display().to_string(),
+            out_file: r"C:\temp\out.tar".to_string(),
+        }),
     );
 
     match resp.body {
@@ -608,7 +844,10 @@ fn snapshot_image_export_plan_for_a_missing_path_is_an_error_response_not_a_cras
 
     let resp = roundtrip(
         &name,
-        Request::new(RequestBody::SnapshotImageExportPlan { path: "Z:\\definitely-does-not-exist-8f3c1a".to_string(), out_file: "out.tar".to_string() }),
+        Request::new(RequestBody::SnapshotImageExportPlan {
+            path: "Z:\\definitely-does-not-exist-8f3c1a".to_string(),
+            out_file: "out.tar".to_string(),
+        }),
     );
 
     assert!(matches!(resp.body, ResponseBody::Error { .. }));
@@ -631,7 +870,16 @@ fn snapshot_image_import_plan_offers_a_real_wsl_command_over_ipc() {
     match resp.body {
         ResponseBody::SnapshotImageImportPlan { command } => {
             let cmd = command.expect("wsl.exe is really on this machine's PATH");
-            assert_eq!(cmd, vec!["wsl".to_string(), "--import".to_string(), "UbuntuCopy".to_string(), r"C:\wsl\ubuntu-copy".to_string(), r"C:\temp\ubuntu.tar".to_string()]);
+            assert_eq!(
+                cmd,
+                vec![
+                    "wsl".to_string(),
+                    "--import".to_string(),
+                    "UbuntuCopy".to_string(),
+                    r"C:\wsl\ubuntu-copy".to_string(),
+                    r"C:\temp\ubuntu.tar".to_string()
+                ]
+            );
         }
         other => panic!("expected SnapshotImageImportPlan, got {other:?}"),
     }
@@ -644,13 +892,22 @@ fn diagnose_reports_real_ipc_activity_it_generates_itself() {
 
     let _ = roundtrip(&name, Request::new(RequestBody::Ping));
     let _ = roundtrip(&name, Request::new(RequestBody::Ping));
-    let resp = roundtrip(&name, Request::new(RequestBody::Diagnose { workspace: None, limit: 200 }));
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::Diagnose {
+            workspace: None,
+            limit: 200,
+        }),
+    );
 
     match resp.body {
         ResponseBody::Diagnosis { explanation } => {
             assert!(explanation.total_events >= 2);
             let ipc = explanation.by_category.iter().find(|(cat, _)| cat == "ipc");
-            assert!(ipc.is_some_and(|(_, count)| *count >= 2), "the two real pings above must be counted under the ipc category");
+            assert!(
+                ipc.is_some_and(|(_, count)| *count >= 2),
+                "the two real pings above must be counted under the ipc category"
+            );
         }
         other => panic!("expected Diagnosis, got {other:?}"),
     }
@@ -664,7 +921,10 @@ fn diagnose_filtered_by_a_bogus_workspace_path_is_an_empty_explanation_not_an_er
 
     let resp = roundtrip(
         &name,
-        Request::new(RequestBody::Diagnose { workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()), limit: 200 }),
+        Request::new(RequestBody::Diagnose {
+            workspace: Some("Z:\\definitely-does-not-exist-8f3c1a".to_string()),
+            limit: 200,
+        }),
     );
 
     match resp.body {
@@ -696,7 +956,11 @@ fn build_start_then_report_round_trips_over_real_ipc() {
 
     let report_resp = roundtrip(&name, Request::new(RequestBody::BuildReport { root_pid }));
     match report_resp.body {
-        ResponseBody::BuildReported { tracked_pid_count, elevated, .. } => {
+        ResponseBody::BuildReported {
+            tracked_pid_count,
+            elevated,
+            ..
+        } => {
             assert!(!elevated);
             // Unelevated: the tracked set never grows past the root
             // itself, since the process trace (the only thing that grows
@@ -710,7 +974,9 @@ fn build_start_then_report_round_trips_over_real_ipc() {
     // not resurrect stale tracking — a fresh, empty result, not an error.
     let second_report = roundtrip(&name, Request::new(RequestBody::BuildReport { root_pid }));
     match second_report.body {
-        ResponseBody::BuildReported { tracked_pid_count, .. } => assert_eq!(tracked_pid_count, 0),
+        ResponseBody::BuildReported {
+            tracked_pid_count, ..
+        } => assert_eq!(tracked_pid_count, 0),
         other => panic!("expected BuildReported, got {other:?}"),
     }
 }
@@ -746,9 +1012,9 @@ fn a_hung_connection_that_never_sends_a_complete_line_does_not_block_other_clien
         let _ = tx.send(resp);
     });
 
-    let resp = rx
-        .recv_timeout(Duration::from_secs(5))
-        .expect("a legitimate client must be served promptly, even with a hung connection open elsewhere");
+    let resp = rx.recv_timeout(Duration::from_secs(5)).expect(
+        "a legitimate client must be served promptly, even with a hung connection open elsewhere",
+    );
     assert!(matches!(resp.body, ResponseBody::Pong { .. }));
 }
 
@@ -758,7 +1024,12 @@ fn a_corrupted_snapshot_file_is_an_error_response_not_a_crash() {
     start_server(name.clone());
     let dir = temp_snapshot_workspace("corrupt");
 
-    let create_resp = roundtrip(&name, Request::new(RequestBody::SnapshotCreate { path: dir.display().to_string() }));
+    let create_resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotCreate {
+            path: dir.display().to_string(),
+        }),
+    );
     let id = match create_resp.body {
         ResponseBody::SnapshotCreated { snapshot, .. } => snapshot.id,
         other => panic!("expected SnapshotCreated, got {other:?}"),
@@ -772,13 +1043,34 @@ fn a_corrupted_snapshot_file_is_an_error_response_not_a_crash() {
     let storage_dir = orbit_snapshot::default_storage_dir(&dir.canonicalize().unwrap());
     orbit_snapshot::save(&second, &storage_dir).unwrap();
     // Real corruption: overwrite the first real saved file with garbage bytes.
-    std::fs::write(storage_dir.join(format!("{id}.json")), b"not json at all {{{").unwrap();
+    std::fs::write(
+        storage_dir.join(format!("{id}.json")),
+        b"not json at all {{{",
+    )
+    .unwrap();
 
-    let show_resp = roundtrip(&name, Request::new(RequestBody::SnapshotShow { path: dir.display().to_string(), id: id.clone() }));
-    assert!(matches!(show_resp.body, ResponseBody::Error { .. }), "corrupted on-disk state must be a real error, not a crash");
+    let show_resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotShow {
+            path: dir.display().to_string(),
+            id: id.clone(),
+        }),
+    );
+    assert!(
+        matches!(show_resp.body, ResponseBody::Error { .. }),
+        "corrupted on-disk state must be a real error, not a crash"
+    );
 
-    let history_resp = roundtrip(&name, Request::new(RequestBody::SnapshotHistory { path: dir.display().to_string() }));
-    assert!(matches!(history_resp.body, ResponseBody::Error { .. }), "a corrupted snapshot must also fail history cleanly, not crash");
+    let history_resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotHistory {
+            path: dir.display().to_string(),
+        }),
+    );
+    assert!(
+        matches!(history_resp.body, ResponseBody::Error { .. }),
+        "a corrupted snapshot must also fail history cleanly, not crash"
+    );
 
     // The server must keep serving after touching corrupted on-disk state.
     let ping_resp = roundtrip(&name, Request::new(RequestBody::Ping));
@@ -795,13 +1087,21 @@ fn process_list_survives_a_real_burst_of_short_lived_processes() {
 
     let spawner = std::thread::spawn(|| {
         for _ in 0..30 {
-            let _ = std::process::Command::new("cmd").args(["/C", "exit", "0"]).status();
+            let _ = std::process::Command::new("cmd")
+                .args(["/C", "exit", "0"])
+                .status();
         }
     });
 
     for _ in 0..10 {
-        let resp = roundtrip(&name, Request::new(RequestBody::ProcessList { workspace: None }));
-        assert!(matches!(resp.body, ResponseBody::ProcessList { .. }), "ProcessList must never fail under real process churn");
+        let resp = roundtrip(
+            &name,
+            Request::new(RequestBody::ProcessList { workspace: None }),
+        );
+        assert!(
+            matches!(resp.body, ResponseBody::ProcessList { .. }),
+            "ProcessList must never fail under real process churn"
+        );
     }
 
     spawner.join().unwrap();
@@ -812,7 +1112,10 @@ fn unsupported_protocol_version_gets_an_error_response() {
     let name = unique_pipe_name("badversion");
     start_server(name.clone());
 
-    let bad = Request { version: 9999, body: RequestBody::Ping };
+    let bad = Request {
+        version: 9999,
+        body: RequestBody::Ping,
+    };
     let resp = roundtrip(&name, bad);
 
     assert!(matches!(resp.body, ResponseBody::Error { .. }));
@@ -832,11 +1135,19 @@ fn a_request_line_exceeding_the_size_limit_is_rejected_not_hung_or_crashed() {
     let garbage = vec![b'x'; orbit_ipc::MAX_MESSAGE_BYTES + 1024];
     conn.write_all(&garbage).unwrap();
     let mut reader = BufReader::new(conn);
-    let resp: Response = read_message(&mut reader).unwrap().expect("the server must respond, not silently drop the connection");
-    assert!(matches!(resp.body, ResponseBody::Error { .. }), "an oversized request must be rejected with an Error response");
+    let resp: Response = read_message(&mut reader)
+        .unwrap()
+        .expect("the server must respond, not silently drop the connection");
+    assert!(
+        matches!(resp.body, ResponseBody::Error { .. }),
+        "an oversized request must be rejected with an Error response"
+    );
 
     let ping = roundtrip(&name, Request::new(RequestBody::Ping));
-    assert!(matches!(ping.body, ResponseBody::Pong { .. }), "the server must keep serving after rejecting an oversized request");
+    assert!(
+        matches!(ping.body, ResponseBody::Pong { .. }),
+        "the server must keep serving after rejecting an oversized request"
+    );
 }
 
 #[test]
@@ -850,15 +1161,15 @@ fn a_batch_of_malformed_inputs_never_crashes_the_server() {
     start_server(name.clone());
 
     let cases: Vec<Vec<u8>> = vec![
-        b"\n".to_vec(),                                                          // empty line
-        b"{}\n".to_vec(),                                                        // valid JSON, wrong shape
+        b"\n".to_vec(),   // empty line
+        b"{}\n".to_vec(), // valid JSON, wrong shape
         b"null\n".to_vec(),
         b"[1,2,3]\n".to_vec(),
-        vec![0xFFu8, 0xFEu8, 0x00u8, b'\n'],                                      // invalid UTF-8
-        b"{\"version\":1,\"body\":\"Ping\"".repeat(50),                          // truncated, no closing brace or newline
-        b"\x00\x01\x02\x03\x04\x05\n".to_vec(),                                  // raw control bytes
-        b"{{{{{{{{{{{{{{{{{{{{\n".to_vec(),                                       // unbalanced braces
-        vec![b'a'; 500_000],                                                      // large-but-under-the-limit, no newline
+        vec![0xFFu8, 0xFEu8, 0x00u8, b'\n'], // invalid UTF-8
+        b"{\"version\":1,\"body\":\"Ping\"".repeat(50), // truncated, no closing brace or newline
+        b"\x00\x01\x02\x03\x04\x05\n".to_vec(), // raw control bytes
+        b"{{{{{{{{{{{{{{{{{{{{\n".to_vec(),  // unbalanced braces
+        vec![b'a'; 500_000],                 // large-but-under-the-limit, no newline
     ];
 
     for case in cases {
@@ -901,9 +1212,16 @@ fn a_flood_of_simultaneous_connections_gets_a_real_busy_response_past_the_cap() 
     // One more, over the cap: must get a real `Error` response (not hang,
     // not silently dropped), and the server must keep serving afterward.
     let resp = roundtrip(&name, Request::new(RequestBody::Ping));
-    assert!(matches!(resp.body, ResponseBody::Error { .. }), "a connection past the real cap must be rejected with a real Error response, got {:?}", resp.body);
+    assert!(
+        matches!(resp.body, ResponseBody::Error { .. }),
+        "a connection past the real cap must be rejected with a real Error response, got {:?}",
+        resp.body
+    );
 
     drop(held); // release the real idle connections
     let resp = roundtrip(&name, Request::new(RequestBody::Ping));
-    assert!(matches!(resp.body, ResponseBody::Pong { .. }), "the server must keep serving once real connections free back up under the cap");
+    assert!(
+        matches!(resp.body, ResponseBody::Pong { .. }),
+        "the server must keep serving once real connections free back up under the cap"
+    );
 }

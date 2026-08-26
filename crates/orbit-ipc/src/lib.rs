@@ -27,7 +27,10 @@ pub struct Request {
 
 impl Request {
     pub fn new(body: RequestBody) -> Self {
-        Self { version: PROTOCOL_VERSION, body }
+        Self {
+            version: PROTOCOL_VERSION,
+            body,
+        }
     }
 }
 
@@ -78,7 +81,11 @@ pub enum RequestBody {
     /// Read one previously saved snapshot back.
     SnapshotShow { path: String, id: String },
     /// Compare two previously saved snapshots of the same workspace.
-    SnapshotDiff { path: String, id_a: String, id_b: String },
+    SnapshotDiff {
+        path: String,
+        id_a: String,
+        id_b: String,
+    },
     /// Compare a saved snapshot against `path`'s *current* live
     /// environment and report the gap (GEN 11) — read-only, computes a
     /// plan as data, executes nothing. Safe to run through Core regardless
@@ -92,7 +99,11 @@ pub enum RequestBody {
     /// The real `wsl --import` command that would restore `in_file` as a
     /// new distro — a standalone operation, no workspace path needed.
     /// Read-only, computes only.
-    SnapshotImageImportPlan { in_file: String, distro_name: String, install_location: String },
+    SnapshotImageImportPlan {
+        in_file: String,
+        distro_name: String,
+        install_location: String,
+    },
     /// Every saved snapshot for `path`, oldest first, paired with a real
     /// diff against the one before it (GEN 15, directive §16, "Workspace
     /// Time Travel") — a timeline of *observed* changes over the only real
@@ -102,7 +113,10 @@ pub enum RequestBody {
     /// Resource attribution, timeline reconstruction, and rate-based
     /// anomaly detection over recent events (GEN 12) — same `workspace`/
     /// `limit` semantics as `Events`, reusing its exact filter.
-    Diagnose { workspace: Option<String>, limit: usize },
+    Diagnose {
+        workspace: Option<String>,
+        limit: usize,
+    },
     /// Start tracking a build's live process subtree (GEN 13) — `root_pid`
     /// is a process the *caller* already spawned (never Core; see
     /// `docs/adr/016-build-intelligence.md` for why execution deliberately
@@ -134,10 +148,24 @@ pub enum RequestBody {
 pub enum GraphNode {
     /// The workspace root itself — always node 0, the one node every other
     /// node's edges ultimately trace back to.
-    Workspace { root: String },
-    Component { kind: String, evidence: String, detail: Option<String> },
-    Process { pid: u32, name: String },
-    Service { pid: u32, process_name: String, protocol: String, local_port: u16 },
+    Workspace {
+        root: String,
+    },
+    Component {
+        kind: String,
+        evidence: String,
+        detail: Option<String>,
+    },
+    Process {
+        pid: u32,
+        name: String,
+    },
+    Service {
+        pid: u32,
+        process_name: String,
+        protocol: String,
+        local_port: u16,
+    },
 }
 
 /// A real, typed edge — `kind` is a fixed, small vocabulary
@@ -387,18 +415,29 @@ pub struct Response {
 
 impl Response {
     pub fn new(body: ResponseBody) -> Self {
-        Self { version: PROTOCOL_VERSION, body }
+        Self {
+            version: PROTOCOL_VERSION,
+            body,
+        }
     }
 
     pub fn error(message: impl Into<String>) -> Self {
-        Self::new(ResponseBody::Error { message: message.into() })
+        Self::new(ResponseBody::Error {
+            message: message.into(),
+        })
     }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum ResponseBody {
-    Pong { pid: u32, version: String },
-    WorkspaceId { id: String, root: String },
+    Pong {
+        pid: u32,
+        version: String,
+    },
+    WorkspaceId {
+        id: String,
+        root: String,
+    },
     Status {
         pid: u32,
         uptime_secs: u64,
@@ -428,28 +467,65 @@ pub enum ResponseBody {
         #[serde(default)]
         cpu_time_ms: Option<u64>,
     },
-    WorkspaceGraph { root: String, components: Vec<ComponentInfo> },
-    ProcessList { processes: Vec<ProcessInfo> },
-    Events { events: Vec<EventInfo>, stats: BusStatsInfo },
-    NetConnections { connections: Vec<ConnectionInfo> },
-    Environment { root: String, statuses: Vec<ToolchainStatusInfo> },
-    Services { services: Vec<ServiceInfo> },
-    SnapshotCreated { snapshot: SnapshotInfo, path: String },
-    SnapshotList { ids: Vec<String> },
-    SnapshotShown { snapshot: SnapshotInfo },
-    SnapshotDiffed { diff: SnapshotDiffInfo },
-    SnapshotHistory { entries: Vec<SnapshotHistoryEntryInfo> },
-    SnapshotReproducePlan { steps: Vec<ReproductionStepInfo> },
+    WorkspaceGraph {
+        root: String,
+        components: Vec<ComponentInfo>,
+    },
+    ProcessList {
+        processes: Vec<ProcessInfo>,
+    },
+    Events {
+        events: Vec<EventInfo>,
+        stats: BusStatsInfo,
+    },
+    NetConnections {
+        connections: Vec<ConnectionInfo>,
+    },
+    Environment {
+        root: String,
+        statuses: Vec<ToolchainStatusInfo>,
+    },
+    Services {
+        services: Vec<ServiceInfo>,
+    },
+    SnapshotCreated {
+        snapshot: SnapshotInfo,
+        path: String,
+    },
+    SnapshotList {
+        ids: Vec<String>,
+    },
+    SnapshotShown {
+        snapshot: SnapshotInfo,
+    },
+    SnapshotDiffed {
+        diff: SnapshotDiffInfo,
+    },
+    SnapshotHistory {
+        entries: Vec<SnapshotHistoryEntryInfo>,
+    },
+    SnapshotReproducePlan {
+        steps: Vec<ReproductionStepInfo>,
+    },
     /// `distro: None` means `path`'s root isn't WSL-hosted at all;
     /// `distro: Some(_)` with `command: None` means it is, but `wsl.exe`
     /// wasn't found on `PATH`.
-    SnapshotImageExportPlan { distro: Option<String>, command: Option<Vec<String>> },
-    SnapshotImageImportPlan { command: Option<Vec<String>> },
-    Diagnosis { explanation: ExplanationInfo },
+    SnapshotImageExportPlan {
+        distro: Option<String>,
+        command: Option<Vec<String>>,
+    },
+    SnapshotImageImportPlan {
+        command: Option<Vec<String>>,
+    },
+    Diagnosis {
+        explanation: ExplanationInfo,
+    },
     /// `tracking: false` means the process trace isn't active (unelevated)
     /// — the tracked set will never grow past the root pid itself. Told
     /// up front, not discovered from a suspiciously empty report later.
-    BuildStarted { tracking: bool },
+    BuildStarted {
+        tracking: bool,
+    },
     BuildReported {
         explanation: ExplanationInfo,
         tracked_pid_count: usize,
@@ -461,10 +537,14 @@ pub enum ResponseBody {
         #[serde(default)]
         timeline: Vec<EventInfo>,
     },
-    Graph { graph: WorkspaceGraphInfo },
+    Graph {
+        graph: WorkspaceGraphInfo,
+    },
     /// The request was well-formed but couldn't be satisfied, or was
     /// malformed/unsupported-version. Never a crash, always this instead.
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 /// Write one message as a single `\n`-terminated JSON line.
@@ -506,7 +586,10 @@ pub const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024; // 16 MiB
 /// `fill_buf`/`consume` (the primitives `BufRead::read_line` itself is
 /// built on) instead of calling `read_line`, because `read_line` has no way
 /// to abort partway through an oversized, still-unterminated line.
-pub fn read_message_bounded<R: BufRead, T: DeserializeOwned>(mut r: R, max_bytes: usize) -> io::Result<Option<T>> {
+pub fn read_message_bounded<R: BufRead, T: DeserializeOwned>(
+    mut r: R,
+    max_bytes: usize,
+) -> io::Result<Option<T>> {
     let mut buf = Vec::new();
     loop {
         let chunk = r.fill_buf()?;
@@ -523,7 +606,10 @@ pub fn read_message_bounded<R: BufRead, T: DeserializeOwned>(mut r: R, max_bytes
                 let n = chunk.len();
                 if buf.len() + n > max_bytes {
                     r.consume(n); // drain what's buffered; the connection is about to be dropped anyway
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, format!("request exceeds the {max_bytes}-byte message size limit")));
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("request exceeds the {max_bytes}-byte message size limit"),
+                    ));
                 }
                 buf.extend_from_slice(chunk);
                 r.consume(n);
@@ -533,7 +619,9 @@ pub fn read_message_bounded<R: BufRead, T: DeserializeOwned>(mut r: R, max_bytes
     if buf.is_empty() {
         return Ok(None);
     }
-    serde_json::from_slice(&buf).map(Some).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    serde_json::from_slice(&buf)
+        .map(Some)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 // GEN 16 (directive §29) tried a deadline-bounded variant of these two
@@ -560,7 +648,13 @@ mod tests {
     fn read_message_bounded_parses_a_real_message_under_the_limit() {
         let cursor = Cursor::new(b"{\"version\":1,\"body\":\"Ping\"}\n".to_vec());
         let msg: Option<Request> = read_message_bounded(cursor, 1024).unwrap();
-        assert!(matches!(msg, Some(Request { body: RequestBody::Ping, .. })));
+        assert!(matches!(
+            msg,
+            Some(Request {
+                body: RequestBody::Ping,
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -574,7 +668,10 @@ mod tests {
     fn read_message_bounded_rejects_an_unterminated_line_past_the_limit() {
         let cursor = Cursor::new(vec![b'x'; 2048]); // no newline, well past a small limit
         let result: io::Result<Option<Request>> = read_message_bounded(cursor, 1024);
-        assert!(result.is_err(), "an oversized, still-unterminated line must be rejected, not read forever");
+        assert!(
+            result.is_err(),
+            "an oversized, still-unterminated line must be rejected, not read forever"
+        );
     }
 
     #[test]
@@ -582,6 +679,9 @@ mod tests {
         let line = b"{\"version\":1,\"body\":\"Ping\"}\n".to_vec();
         let cursor = Cursor::new(line.clone());
         let msg: Option<Request> = read_message_bounded(cursor, line.len()).unwrap();
-        assert!(msg.is_some(), "a line whose total length equals the limit must still be accepted");
+        assert!(
+            msg.is_some(),
+            "a line whose total length equals the limit must still be accepted"
+        );
     }
 }

@@ -114,20 +114,35 @@ pub fn discover(root: &Path) -> io::Result<WorkspaceGraph> {
         }
         for (marker, kind) in MARKERS {
             if name.as_ref() == *marker {
-                components.push(Component { kind: *kind, evidence: PathBuf::from(name.as_ref()), detail: None });
+                components.push(Component {
+                    kind: *kind,
+                    evidence: PathBuf::from(name.as_ref()),
+                    detail: None,
+                });
             }
         }
     }
 
     if has_sln || has_csproj {
         let evidence = if has_sln { "*.sln" } else { "*.csproj" };
-        components.push(Component { kind: ComponentKind::DotNet, evidence: PathBuf::from(evidence), detail: None });
+        components.push(Component {
+            kind: ComponentKind::DotNet,
+            evidence: PathBuf::from(evidence),
+            detail: None,
+        });
     }
     if let Some(detail) = wsl_detail(root) {
-        components.push(Component { kind: ComponentKind::Wsl, evidence: root.to_path_buf(), detail: Some(detail) });
+        components.push(Component {
+            kind: ComponentKind::Wsl,
+            evidence: root.to_path_buf(),
+            detail: Some(detail),
+        });
     }
 
-    Ok(WorkspaceGraph { root: root.to_path_buf(), components })
+    Ok(WorkspaceGraph {
+        root: root.to_path_buf(),
+        components,
+    })
 }
 
 /// `.git` is a directory in a normal checkout, or a file containing
@@ -135,10 +150,21 @@ pub fn discover(root: &Path) -> io::Result<WorkspaceGraph> {
 /// workspace." The branch, when readable, comes straight from `.git/HEAD`
 /// (`ref: refs/heads/<name>`); best-effort, never required for detection.
 fn git_component(git_path: &Path, file_type: &fs::FileType) -> Component {
-    let head_path = if file_type.is_dir() { git_path.join("HEAD") } else { git_path.to_path_buf() };
-    let detail =
-        fs::read_to_string(&head_path).ok().and_then(|s| s.trim().strip_prefix("ref: refs/heads/").map(str::to_string));
-    Component { kind: ComponentKind::Git, evidence: PathBuf::from(".git"), detail }
+    let head_path = if file_type.is_dir() {
+        git_path.join("HEAD")
+    } else {
+        git_path.to_path_buf()
+    };
+    let detail = fs::read_to_string(&head_path).ok().and_then(|s| {
+        s.trim()
+            .strip_prefix("ref: refs/heads/")
+            .map(str::to_string)
+    });
+    Component {
+        kind: ComponentKind::Git,
+        evidence: PathBuf::from(".git"),
+        detail,
+    }
 }
 
 /// Resolve the current commit hash — directive §15's "source revision,"
@@ -200,7 +226,12 @@ pub fn wsl_distro_of(root: &Path) -> Option<String> {
     let s = root.to_string_lossy();
     s.strip_prefix(r"\\wsl$\")
         .or_else(|| s.strip_prefix(r"\\wsl.localhost\"))
-        .map(|rest| rest.split(['\\', '/']).next().unwrap_or("unknown").to_string())
+        .map(|rest| {
+            rest.split(['\\', '/'])
+                .next()
+                .unwrap_or("unknown")
+                .to_string()
+        })
 }
 
 // --- Environment Engine (GEN 9) ---
@@ -271,7 +302,11 @@ pub fn detect_toolchain_version(kind: ComponentKind) -> Option<String> {
     // `java -version` writes to stderr, not stdout — documented Java
     // behavior, not a bug here. Checking both covers every ecosystem in
     // this table with one code path instead of a Java special case.
-    let text = if !output.stdout.is_empty() { output.stdout } else { output.stderr };
+    let text = if !output.stdout.is_empty() {
+        output.stdout
+    } else {
+        output.stderr
+    };
     let text = String::from_utf8_lossy(&text);
     text.lines().next().map(str::trim).map(str::to_string)
 }
@@ -281,27 +316,50 @@ pub fn detect_toolchain_version(kind: ComponentKind) -> Option<String> {
 fn declared_version(kind: ComponentKind, root: &Path) -> Option<String> {
     match kind {
         ComponentKind::Rust => {
-            let value: toml::Value = fs::read_to_string(root.join("Cargo.toml")).ok()?.parse().ok()?;
-            value.get("package")?.get("rust-version")?.as_str().map(str::to_string)
+            let value: toml::Value = fs::read_to_string(root.join("Cargo.toml"))
+                .ok()?
+                .parse()
+                .ok()?;
+            value
+                .get("package")?
+                .get("rust-version")?
+                .as_str()
+                .map(str::to_string)
         }
         ComponentKind::Node => {
-            let value: serde_json::Value = serde_json::from_str(&fs::read_to_string(root.join("package.json")).ok()?).ok()?;
-            value.get("engines")?.get("node")?.as_str().map(str::to_string)
+            let value: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(root.join("package.json")).ok()?).ok()?;
+            value
+                .get("engines")?
+                .get("node")?
+                .as_str()
+                .map(str::to_string)
         }
         ComponentKind::Python => {
             // PEP 621's `project.requires-python` (the modern, tool-
             // agnostic standard). Older Poetry-style `tool.poetry.
             // dependencies.python` deliberately not read here — real
             // ecosystem, smaller slice first (see PLAN-GEN9.md).
-            let value: toml::Value = fs::read_to_string(root.join("pyproject.toml")).ok()?.parse().ok()?;
-            value.get("project")?.get("requires-python")?.as_str().map(str::to_string)
+            let value: toml::Value = fs::read_to_string(root.join("pyproject.toml"))
+                .ok()?
+                .parse()
+                .ok()?;
+            value
+                .get("project")?
+                .get("requires-python")?
+                .as_str()
+                .map(str::to_string)
         }
         ComponentKind::Go => {
             // Not TOML/JSON — `go.mod`'s own simple line-based format. A
             // line scan is the right-sized tool here, not a new
             // dependency for a format this small.
             let text = fs::read_to_string(root.join("go.mod")).ok()?;
-            text.lines().find_map(|line| line.trim().strip_prefix("go ").map(|v| v.trim().to_string()))
+            text.lines().find_map(|line| {
+                line.trim()
+                    .strip_prefix("go ")
+                    .map(|v| v.trim().to_string())
+            })
         }
         _ => None,
     }
@@ -313,8 +371,16 @@ fn declared_version(kind: ComponentKind, root: &Path) -> Option<String> {
 /// checked first so a leftover `package-lock.json` from before a `pnpm`
 /// migration doesn't win.
 fn node_package_manager(root: &Path) -> Option<String> {
-    const LOCKFILES: &[(&str, &str)] = &[("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lockb", "bun"), ("package-lock.json", "npm")];
-    LOCKFILES.iter().find(|(file, _)| root.join(file).is_file()).map(|(_, pm)| pm.to_string())
+    const LOCKFILES: &[(&str, &str)] = &[
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("bun.lockb", "bun"),
+        ("package-lock.json", "npm"),
+    ];
+    LOCKFILES
+        .iter()
+        .find(|(file, _)| root.join(file).is_file())
+        .map(|(_, pm)| pm.to_string())
 }
 
 /// Extract the first `major.minor`-shaped numeric token from a free-form
@@ -325,8 +391,14 @@ fn node_package_manager(root: &Path) -> Option<String> {
 fn version_key(raw: &str) -> Option<String> {
     let start = raw.find(|c: char| c.is_ascii_digit())?;
     let rest = &raw[start..];
-    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
-    let parts: Vec<&str> = rest[..end].split('.').filter(|s| !s.is_empty()).take(2).collect();
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(rest.len());
+    let parts: Vec<&str> = rest[..end]
+        .split('.')
+        .filter(|s| !s.is_empty())
+        .take(2)
+        .collect();
     (!parts.is_empty()).then(|| parts.join("."))
 }
 
@@ -355,8 +427,16 @@ pub fn environment(graph: &WorkspaceGraph) -> Vec<ToolchainStatus> {
             let declared = declared_version(c.kind, &graph.root);
             let actual = detect_toolchain_version(c.kind);
             let matches = compute_matches(declared.as_deref(), actual.as_deref());
-            let package_manager = (c.kind == ComponentKind::Node).then(|| node_package_manager(&graph.root)).flatten();
-            ToolchainStatus { kind: c.kind, declared, actual, matches, package_manager }
+            let package_manager = (c.kind == ComponentKind::Node)
+                .then(|| node_package_manager(&graph.root))
+                .flatten();
+            ToolchainStatus {
+                kind: c.kind,
+                declared,
+                actual,
+                matches,
+                package_manager,
+            }
         })
         .collect()
 }
@@ -371,7 +451,8 @@ mod tests {
     /// Fresh temp dir per test so parallel `cargo test` threads don't collide.
     fn temp_dir(test: &str) -> PathBuf {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("orbit-gen2-{test}-{}-{n}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("orbit-gen2-{test}-{}-{n}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -424,7 +505,11 @@ mod tests {
         fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
 
         let graph = discover(&dir).unwrap();
-        let git = graph.components.iter().find(|c| c.kind == ComponentKind::Git).unwrap();
+        let git = graph
+            .components
+            .iter()
+            .find(|c| c.kind == ComponentKind::Git)
+            .unwrap();
 
         assert_eq!(git.detail.as_deref(), Some("main"));
     }
@@ -435,9 +520,16 @@ mod tests {
         let git_dir = dir.join(".git");
         fs::create_dir_all(git_dir.join("refs").join("heads")).unwrap();
         fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        fs::write(git_dir.join("refs").join("heads").join("main"), "abc123def456abc123def456abc123def456abc\n").unwrap();
+        fs::write(
+            git_dir.join("refs").join("heads").join("main"),
+            "abc123def456abc123def456abc123def456abc\n",
+        )
+        .unwrap();
 
-        assert_eq!(git_commit(&dir).as_deref(), Some("abc123def456abc123def456abc123def456abc"));
+        assert_eq!(
+            git_commit(&dir).as_deref(),
+            Some("abc123def456abc123def456abc123def456abc")
+        );
     }
 
     #[test]
@@ -449,7 +541,10 @@ mod tests {
         // No loose refs/heads/main file — only packed-refs, the state after `git gc`.
         fs::write(git_dir.join("packed-refs"), "# pack-refs with: peeled fully-peeled sorted\ndeadbeefdeadbeefdeadbeefdeadbeefdeadbeef refs/heads/main\n").unwrap();
 
-        assert_eq!(git_commit(&dir).as_deref(), Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"));
+        assert_eq!(
+            git_commit(&dir).as_deref(),
+            Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
+        );
     }
 
     #[test]
@@ -457,9 +552,16 @@ mod tests {
         let dir = temp_dir("commit-detached");
         let git_dir = dir.join(".git");
         fs::create_dir_all(&git_dir).unwrap();
-        fs::write(git_dir.join("HEAD"), "1234567812345678123456781234567812345678\n").unwrap();
+        fs::write(
+            git_dir.join("HEAD"),
+            "1234567812345678123456781234567812345678\n",
+        )
+        .unwrap();
 
-        assert_eq!(git_commit(&dir).as_deref(), Some("1234567812345678123456781234567812345678"));
+        assert_eq!(
+            git_commit(&dir).as_deref(),
+            Some("1234567812345678123456781234567812345678")
+        );
     }
 
     #[test]
@@ -475,7 +577,10 @@ mod tests {
 
         let graph = discover(&dir).unwrap();
 
-        assert!(graph.components.iter().any(|c| c.kind == ComponentKind::Git));
+        assert!(graph
+            .components
+            .iter()
+            .any(|c| c.kind == ComponentKind::Git));
     }
 
     #[test]
@@ -485,21 +590,37 @@ mod tests {
 
         let graph = discover(&dir).unwrap();
 
-        assert!(graph.components.iter().any(|c| c.kind == ComponentKind::DotNet));
+        assert!(graph
+            .components
+            .iter()
+            .any(|c| c.kind == ComponentKind::DotNet));
     }
 
     #[test]
     fn wsl_path_prefix_is_parsed_for_distro_name() {
-        assert_eq!(wsl_detail(Path::new(r"\\wsl$\Ubuntu\home\dev\project")), Some("Ubuntu".to_string()));
-        assert_eq!(wsl_detail(Path::new(r"\\wsl.localhost\Debian\home\dev")), Some("Debian".to_string()));
+        assert_eq!(
+            wsl_detail(Path::new(r"\\wsl$\Ubuntu\home\dev\project")),
+            Some("Ubuntu".to_string())
+        );
+        assert_eq!(
+            wsl_detail(Path::new(r"\\wsl.localhost\Debian\home\dev")),
+            Some("Debian".to_string())
+        );
     }
 
     #[test]
     fn wsl_distro_of_matches_real_distro_names_on_this_dev_machine() {
         // Ubuntu is really registered on this dev machine (`wsl --list
         // --verbose`), so this is a real name, not an arbitrary fixture.
-        assert_eq!(wsl_distro_of(Path::new(r"\\wsl$\Ubuntu\home\dev")), Some("Ubuntu".to_string()));
-        assert_eq!(wsl_distro_of(Path::new(r"C:\Users\dev\project")), None, "an ordinary Windows path has no WSL distro");
+        assert_eq!(
+            wsl_distro_of(Path::new(r"\\wsl$\Ubuntu\home\dev")),
+            Some("Ubuntu".to_string())
+        );
+        assert_eq!(
+            wsl_distro_of(Path::new(r"C:\Users\dev\project")),
+            None,
+            "an ordinary Windows path has no WSL distro"
+        );
     }
 
     #[test]
@@ -509,8 +630,14 @@ mod tests {
 
     #[test]
     fn version_key_extracts_major_minor_from_real_looking_strings() {
-        assert_eq!(version_key("rustc 1.82.0 (f6e511eec 2024-10-15)").as_deref(), Some("1.82"));
-        assert_eq!(version_key("go version go1.23.4 windows/amd64").as_deref(), Some("1.23"));
+        assert_eq!(
+            version_key("rustc 1.82.0 (f6e511eec 2024-10-15)").as_deref(),
+            Some("1.82")
+        );
+        assert_eq!(
+            version_key("go version go1.23.4 windows/amd64").as_deref(),
+            Some("1.23")
+        );
         assert_eq!(version_key(">=18.0.0").as_deref(), Some("18.0"));
         assert_eq!(version_key("v20.11.0").as_deref(), Some("20.11"));
         assert_eq!(version_key("no digits here"), None);
@@ -518,8 +645,14 @@ mod tests {
 
     #[test]
     fn compute_matches_is_true_only_on_identical_major_minor() {
-        assert_eq!(compute_matches(Some(">=18.0.0"), Some("v18.0.9")), Some(true));
-        assert_eq!(compute_matches(Some(">=18.0.0"), Some("v20.11.0")), Some(false));
+        assert_eq!(
+            compute_matches(Some(">=18.0.0"), Some("v18.0.9")),
+            Some(true)
+        );
+        assert_eq!(
+            compute_matches(Some(">=18.0.0"), Some("v20.11.0")),
+            Some(false)
+        );
         assert_eq!(compute_matches(None, Some("v20.11.0")), None);
         assert_eq!(compute_matches(Some(">=18.0.0"), None), None);
     }
@@ -529,9 +662,16 @@ mod tests {
         // Not mocked: this whole workspace only builds because rustc is
         // really on PATH, so this is a real, always-true precondition to
         // assert against, not a flaky external dependency.
-        let version = detect_toolchain_version(ComponentKind::Rust).expect("rustc must be found on a machine that can build this workspace");
-        assert!(version.starts_with("rustc"), "unexpected rustc --version output: {version}");
-        assert!(version_key(&version).is_some(), "rustc's own version string must contain an extractable version number");
+        let version = detect_toolchain_version(ComponentKind::Rust)
+            .expect("rustc must be found on a machine that can build this workspace");
+        assert!(
+            version.starts_with("rustc"),
+            "unexpected rustc --version output: {version}"
+        );
+        assert!(
+            version_key(&version).is_some(),
+            "rustc's own version string must contain an extractable version number"
+        );
     }
 
     #[test]
@@ -543,25 +683,46 @@ mod tests {
     #[test]
     fn declared_version_reads_cargo_tomls_rust_version_field() {
         let dir = temp_dir("declared-rust");
-        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\nrust-version = \"1.75\"\n").unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"x\"\nrust-version = \"1.75\"\n",
+        )
+        .unwrap();
 
-        assert_eq!(declared_version(ComponentKind::Rust, &dir).as_deref(), Some("1.75"));
+        assert_eq!(
+            declared_version(ComponentKind::Rust, &dir).as_deref(),
+            Some("1.75")
+        );
     }
 
     #[test]
     fn declared_version_reads_package_jsons_engines_node_field() {
         let dir = temp_dir("declared-node");
-        fs::write(dir.join("package.json"), r#"{"name":"x","engines":{"node":">=18"}}"#).unwrap();
+        fs::write(
+            dir.join("package.json"),
+            r#"{"name":"x","engines":{"node":">=18"}}"#,
+        )
+        .unwrap();
 
-        assert_eq!(declared_version(ComponentKind::Node, &dir).as_deref(), Some(">=18"));
+        assert_eq!(
+            declared_version(ComponentKind::Node, &dir).as_deref(),
+            Some(">=18")
+        );
     }
 
     #[test]
     fn declared_version_reads_pyprojects_requires_python_field() {
         let dir = temp_dir("declared-python");
-        fs::write(dir.join("pyproject.toml"), "[project]\nname = \"x\"\nrequires-python = \">=3.10\"\n").unwrap();
+        fs::write(
+            dir.join("pyproject.toml"),
+            "[project]\nname = \"x\"\nrequires-python = \">=3.10\"\n",
+        )
+        .unwrap();
 
-        assert_eq!(declared_version(ComponentKind::Python, &dir).as_deref(), Some(">=3.10"));
+        assert_eq!(
+            declared_version(ComponentKind::Python, &dir).as_deref(),
+            Some(">=3.10")
+        );
     }
 
     #[test]
@@ -569,7 +730,10 @@ mod tests {
         let dir = temp_dir("declared-go");
         fs::write(dir.join("go.mod"), "module example.com/x\n\ngo 1.23\n").unwrap();
 
-        assert_eq!(declared_version(ComponentKind::Go, &dir).as_deref(), Some("1.23"));
+        assert_eq!(
+            declared_version(ComponentKind::Go, &dir).as_deref(),
+            Some("1.23")
+        );
     }
 
     #[test]
@@ -604,14 +768,24 @@ mod tests {
     #[test]
     fn environment_assembles_a_real_toolchain_status_for_a_rust_component() {
         let dir = temp_dir("env-rust");
-        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\nrust-version = \"1.0\"\n").unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"x\"\nrust-version = \"1.0\"\n",
+        )
+        .unwrap();
         let graph = discover(&dir).unwrap();
 
         let statuses = environment(&graph);
 
-        let rust = statuses.iter().find(|s| s.kind == ComponentKind::Rust).unwrap();
+        let rust = statuses
+            .iter()
+            .find(|s| s.kind == ComponentKind::Rust)
+            .unwrap();
         assert_eq!(rust.declared.as_deref(), Some("1.0"));
-        assert!(rust.actual.is_some(), "this dev machine really has rustc installed");
+        assert!(
+            rust.actual.is_some(),
+            "this dev machine really has rustc installed"
+        );
         // "1.0" vs a modern rustc is a real, correctly-reported mismatch —
         // not a bug in the test.
         assert_eq!(rust.matches, Some(false));

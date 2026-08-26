@@ -42,7 +42,10 @@ use crate::workspace::Workspace;
 use interprocess::os::windows::named_pipe::{pipe_mode, DuplexPipeStream, PipeListenerOptions};
 use interprocess::os::windows::security_descriptor::SecurityDescriptor;
 use orbit_events::EventBus;
-use orbit_ipc::{read_message_bounded, write_message, Request, RequestBody, Response, ResponseBody, MAX_MESSAGE_BYTES, PROTOCOL_VERSION};
+use orbit_ipc::{
+    read_message_bounded, write_message, Request, RequestBody, Response, ResponseBody,
+    MAX_MESSAGE_BYTES, PROTOCOL_VERSION,
+};
 use std::collections::{HashMap, VecDeque};
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -70,7 +73,11 @@ struct PidHistory {
 
 impl PidHistory {
     fn new(capacity: usize) -> Self {
-        PidHistory { capacity, order: VecDeque::new(), paths: HashMap::new() }
+        PidHistory {
+            capacity,
+            order: VecDeque::new(),
+            paths: HashMap::new(),
+        }
     }
 
     fn record(&mut self, pid: u32, image_path: PathBuf) {
@@ -110,7 +117,11 @@ struct BuildTracker {
 
 impl BuildTracker {
     fn new(capacity: usize) -> Self {
-        BuildTracker { capacity, order: VecDeque::new(), roots: HashMap::new() }
+        BuildTracker {
+            capacity,
+            order: VecDeque::new(),
+            roots: HashMap::new(),
+        }
     }
 
     fn start(&mut self, root_pid: u32) {
@@ -122,7 +133,8 @@ impl BuildTracker {
                 }
             }
         }
-        self.roots.insert(root_pid, std::collections::HashSet::from([root_pid]));
+        self.roots
+            .insert(root_pid, std::collections::HashSet::from([root_pid]));
     }
 
     /// Called from the process-trace callback for every real `Started`
@@ -198,20 +210,41 @@ impl Drop for ConnectionSlot<'_> {
 /// `pid_history` — GEN 8's actual fix for the gap ADR-013 documented.
 /// `live_pids` is computed once per query (not per event — `for_workspace`
 /// itself does a full process snapshot, too expensive to repeat per event).
-fn pid_belongs_to_workspace(pid: u32, live_pids: &std::collections::HashSet<u32>, pid_history: &Mutex<PidHistory>, workspace_root: &str) -> bool {
+fn pid_belongs_to_workspace(
+    pid: u32,
+    live_pids: &std::collections::HashSet<u32>,
+    pid_history: &Mutex<PidHistory>,
+    workspace_root: &str,
+) -> bool {
     if live_pids.contains(&pid) {
         return true;
     }
-    pid_history.lock().unwrap().image_path(pid).is_some_and(|img| orbit_process::path_is_under(img, Path::new(workspace_root)))
+    pid_history
+        .lock()
+        .unwrap()
+        .image_path(pid)
+        .is_some_and(|img| orbit_process::path_is_under(img, Path::new(workspace_root)))
 }
 
 /// The up-to-`limit` most recent real (not yet wire-converted) events in
 /// scope for `workspace` — GEN 8's exact pid-set/`PidHistory` cross-
 /// reference, extracted here (GEN 12) so `Events` and the new `Diagnose`
 /// request share one filter instead of two copies of the same logic.
-fn filtered_events(state: &ServerState, limit: usize, workspace: &Option<String>) -> Vec<orbit_events::Event> {
+fn filtered_events(
+    state: &ServerState,
+    limit: usize,
+    workspace: &Option<String>,
+) -> Vec<orbit_events::Event> {
     let live_pids: Option<std::collections::HashSet<u32>> = workspace.as_deref().map(|path| {
-        orbit_process::snapshot().map(|graph| graph.for_workspace(Path::new(path)).iter().map(|p| p.pid).collect()).unwrap_or_default()
+        orbit_process::snapshot()
+            .map(|graph| {
+                graph
+                    .for_workspace(Path::new(path))
+                    .iter()
+                    .map(|p| p.pid)
+                    .collect()
+            })
+            .unwrap_or_default()
     });
     state
         .bus
@@ -220,7 +253,9 @@ fn filtered_events(state: &ServerState, limit: usize, workspace: &Option<String>
         .filter(|e| match (workspace, e.pid) {
             (None, _) => true,
             (Some(_), None) => false,
-            (Some(path), Some(pid)) => pid_belongs_to_workspace(pid, live_pids.as_ref().unwrap(), &state.pid_history, path),
+            (Some(path), Some(pid)) => {
+                pid_belongs_to_workspace(pid, live_pids.as_ref().unwrap(), &state.pid_history, path)
+            }
         })
         .collect()
 }
@@ -249,7 +284,8 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
     // unlike `local_socket`'s `GenericNamespaced`, this lower-level API
     // does not add the prefix itself (its own doc comment says so).
     let path = format!(r"\\.\pipe\{pipe_name}");
-    let sddl = widestring::U16CString::from_str(PIPE_DACL_SDDL).expect("PIPE_DACL_SDDL is a fixed, valid SDDL string with no interior NUL");
+    let sddl = widestring::U16CString::from_str(PIPE_DACL_SDDL)
+        .expect("PIPE_DACL_SDDL is a fixed, valid SDDL string with no interior NUL");
     let security_descriptor = SecurityDescriptor::deserialize(&sddl)?;
     let listener = PipeListenerOptions::new()
         .path(path)
@@ -288,14 +324,27 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
             orbit_etw::ProcessEventKind::Exited => "etw.process_exited",
             orbit_etw::ProcessEventKind::AlreadyRunning => "etw.process_seen",
         };
-        process_bus.emit(operation, Some(ev.pid), None, Some(format!("pid={} ppid={} {}", ev.pid, ev.ppid, ev.image_file_name.as_deref().unwrap_or("?"))));
+        process_bus.emit(
+            operation,
+            Some(ev.pid),
+            None,
+            Some(format!(
+                "pid={} ppid={} {}",
+                ev.pid,
+                ev.ppid,
+                ev.image_file_name.as_deref().unwrap_or("?")
+            )),
+        );
 
         // GEN 13 (ADR-016): grow any tracked build's live descendant set
         // the instant a real child actually starts — the only way to
         // catch a short-lived build child, which is usually gone by the
         // time anyone could look for it after the fact.
         if matches!(ev.kind, orbit_etw::ProcessEventKind::Started) {
-            process_build_tracker.lock().unwrap().observe_start(ev.pid, ev.ppid);
+            process_build_tracker
+                .lock()
+                .unwrap()
+                .observe_start(ev.pid, ev.ppid);
         }
 
         // GEN 8 (ADR-013): the event above only ever carries a bare
@@ -330,11 +379,22 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
         // delivers, since the documented Created/Deleted opcodes alone
         // produced zero live events in the first elevated run.
         let (operation, detail) = match ev.kind {
-            orbit_etw::FileEventKind::Created => ("etw.file_created", format!("pid={} {}", ev.pid, ev.file_name.as_deref().unwrap_or("?"))),
-            orbit_etw::FileEventKind::Deleted => ("etw.file_deleted", format!("pid={} {}", ev.pid, ev.file_name.as_deref().unwrap_or("?"))),
-            orbit_etw::FileEventKind::Other(opcode) => {
-                ("etw.file_other", format!("pid={} opcode={opcode} {}", ev.pid, ev.file_name.as_deref().unwrap_or("?")))
-            }
+            orbit_etw::FileEventKind::Created => (
+                "etw.file_created",
+                format!("pid={} {}", ev.pid, ev.file_name.as_deref().unwrap_or("?")),
+            ),
+            orbit_etw::FileEventKind::Deleted => (
+                "etw.file_deleted",
+                format!("pid={} {}", ev.pid, ev.file_name.as_deref().unwrap_or("?")),
+            ),
+            orbit_etw::FileEventKind::Other(opcode) => (
+                "etw.file_other",
+                format!(
+                    "pid={} opcode={opcode} {}",
+                    ev.pid,
+                    ev.file_name.as_deref().unwrap_or("?")
+                ),
+            ),
         };
         file_bus.emit(operation, Some(ev.pid), None, Some(detail));
     }) {
@@ -356,10 +416,18 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
                 format!(
                     "pid={} {}:{} -> {}:{}",
                     ev.pid,
-                    ev.local_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.local_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.remote_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.remote_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string())
+                    ev.local_addr
+                        .map(|a| a.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.local_port
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.remote_addr
+                        .map(|a| a.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.remote_port
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "?".to_string())
                 ),
             ),
             orbit_etw::NetworkEventKind::TcpDisconnectIssued => (
@@ -367,10 +435,18 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
                 format!(
                     "pid={} {}:{} -> {}:{}",
                     ev.pid,
-                    ev.local_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.local_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.remote_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.remote_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string())
+                    ev.local_addr
+                        .map(|a| a.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.local_port
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.remote_addr
+                        .map(|a| a.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.remote_port
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "?".to_string())
                 ),
             ),
             // Post-roadmap: event IDs 10/11 were already arriving through
@@ -383,11 +459,21 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
                 format!(
                     "pid={} {}:{} -> {}:{} bytes={}",
                     ev.pid,
-                    ev.local_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.local_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.remote_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.remote_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.bytes.map(|b| b.to_string()).unwrap_or_else(|| "?".to_string())
+                    ev.local_addr
+                        .map(|a| a.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.local_port
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.remote_addr
+                        .map(|a| a.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.remote_port
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.bytes
+                        .map(|b| b.to_string())
+                        .unwrap_or_else(|| "?".to_string())
                 ),
             ),
             orbit_etw::NetworkEventKind::TcpDataReceived => (
@@ -395,14 +481,26 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
                 format!(
                     "pid={} {}:{} -> {}:{} bytes={}",
                     ev.pid,
-                    ev.local_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.local_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.remote_addr.map(|a| a.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.remote_port.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
-                    ev.bytes.map(|b| b.to_string()).unwrap_or_else(|| "?".to_string())
+                    ev.local_addr
+                        .map(|a| a.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.local_port
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.remote_addr
+                        .map(|a| a.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.remote_port
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    ev.bytes
+                        .map(|b| b.to_string())
+                        .unwrap_or_else(|| "?".to_string())
                 ),
             ),
-            orbit_etw::NetworkEventKind::Other(opcode) => ("etw.net_other", format!("pid={} opcode={opcode}", ev.pid)),
+            orbit_etw::NetworkEventKind::Other(opcode) => {
+                ("etw.net_other", format!("pid={} opcode={opcode}", ev.pid))
+            }
         };
         network_bus.emit(operation, Some(ev.pid), None, Some(detail));
     }) {
@@ -431,45 +529,50 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
         active_connections: std::sync::atomic::AtomicUsize::new(0),
     });
 
-    for conn in listener.incoming() {
-        // A single bad connection attempt (e.g. the peer vanished mid-accept)
-        // must not take the server down.
-        if let Ok(mut conn) = conn {
-            // Post-roadmap (ADR-030): real backpressure — a connection
-            // count check *before* spawning its thread, so a flood of
-            // simultaneous connections gets a real, immediate `Error`
-            // response and a closed connection instead of an unbounded
-            // pile of threads. `fetch_add` first, then check: if it would
-            // exceed the cap, back it out immediately (no window where a
-            // burst of concurrent accepts could all pass a check-then-add
-            // race and blow past the cap).
-            let count = state.active_connections.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-            if count > MAX_CONCURRENT_CONNECTIONS {
-                state.active_connections.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                let resp = Response::error(format!("server busy: {MAX_CONCURRENT_CONNECTIONS} connections already in flight, try again"));
-                let _ = write_message(&mut conn, &resp);
-                continue;
-            }
-
-            // GEN 16: one thread per connection — see this module's doc
-            // comment for why. A hung connection (or a slow one, or a
-            // connection whose peer never reads its response) now only
-            // ever blocks its own thread, never the accept loop, so the
-            // next connection is accepted and served immediately
-            // regardless of what any earlier connection is doing.
-            let state = Arc::clone(&state);
-            std::thread::spawn(move || {
-                let _slot = ConnectionSlot(&state.active_connections);
-                handle_connection(conn, &state);
-            });
+    // `.flatten()`: a single bad connection attempt (e.g. the peer vanished
+    // mid-accept) must not take the server down — silently skipped, same as
+    // the `if let Ok(...) = conn` this replaced.
+    for mut conn in listener.incoming().flatten() {
+        // Post-roadmap (ADR-030): real backpressure — a connection
+        // count check *before* spawning its thread, so a flood of
+        // simultaneous connections gets a real, immediate `Error`
+        // response and a closed connection instead of an unbounded
+        // pile of threads. `fetch_add` first, then check: if it would
+        // exceed the cap, back it out immediately (no window where a
+        // burst of concurrent accepts could all pass a check-then-add
+        // race and blow past the cap).
+        let count = state
+            .active_connections
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        if count > MAX_CONCURRENT_CONNECTIONS {
+            state
+                .active_connections
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            let resp = Response::error(format!("server busy: {MAX_CONCURRENT_CONNECTIONS} connections already in flight, try again"));
+            let _ = write_message(&mut conn, &resp);
+            continue;
         }
+
+        // GEN 16: one thread per connection — see this module's doc
+        // comment for why. A hung connection (or a slow one, or a
+        // connection whose peer never reads its response) now only
+        // ever blocks its own thread, never the accept loop, so the
+        // next connection is accepted and served immediately
+        // regardless of what any earlier connection is doing.
+        let state = Arc::clone(&state);
+        std::thread::spawn(move || {
+            let _slot = ConnectionSlot(&state.active_connections);
+            handle_connection(conn, &state);
+        });
     }
     Ok(())
 }
 
 fn handle_connection(conn: Conn, state: &ServerState) {
     let mut reader = BufReader::new(conn);
-    let outcome: std::io::Result<Option<Request>> = read_message_bounded(&mut reader, MAX_MESSAGE_BYTES);
+    let outcome: std::io::Result<Option<Request>> =
+        read_message_bounded(&mut reader, MAX_MESSAGE_BYTES);
     // Hand the connection back for writing. Any bytes still buffered beyond
     // the one line we read are dropped — GEN 1 is one request per
     // connection, so there's nothing pipelined behind it to lose.
@@ -490,12 +593,18 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
     match body {
         RequestBody::Ping => {
             bus.emit("ipc.ping", None, None, None);
-            Response::new(ResponseBody::Pong { pid: state.pid, version: VERSION.to_string() })
+            Response::new(ResponseBody::Pong {
+                pid: state.pid,
+                version: VERSION.to_string(),
+            })
         }
         RequestBody::WorkspaceId { path } => match Workspace::identify(Path::new(&path)) {
             Ok(ws) => {
                 bus.emit("ipc.workspace_id", None, Some(ws.id()), None);
-                Response::new(ResponseBody::WorkspaceId { id: ws.id(), root: ws.root.display().to_string() })
+                Response::new(ResponseBody::WorkspaceId {
+                    id: ws.id(),
+                    root: ws.root.display().to_string(),
+                })
             }
             Err(e) => Response::error(format!("cannot identify workspace at '{path}': {e}")),
         },
@@ -511,32 +620,44 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                 cpu_time_ms: orbit_process::self_cpu_time_ms(),
             })
         }
-        RequestBody::WorkspaceDiscover { path } => match orbit_workspace::discover(Path::new(&path)) {
-            Ok(graph) => {
-                let root = graph.root.display().to_string();
-                bus.emit("workspace.discover", None, Some(root.clone()), Some(format!("{} component(s)", graph.components.len())));
-                Response::new(ResponseBody::WorkspaceGraph {
-                    root,
-                    components: graph
-                        .components
-                        .into_iter()
-                        .map(|c| orbit_ipc::ComponentInfo {
-                            kind: c.kind.as_str().to_string(),
-                            evidence: c.evidence.display().to_string(),
-                            detail: c.detail,
-                        })
-                        .collect(),
-                })
+        RequestBody::WorkspaceDiscover { path } => {
+            match orbit_workspace::discover(Path::new(&path)) {
+                Ok(graph) => {
+                    let root = graph.root.display().to_string();
+                    bus.emit(
+                        "workspace.discover",
+                        None,
+                        Some(root.clone()),
+                        Some(format!("{} component(s)", graph.components.len())),
+                    );
+                    Response::new(ResponseBody::WorkspaceGraph {
+                        root,
+                        components: graph
+                            .components
+                            .into_iter()
+                            .map(|c| orbit_ipc::ComponentInfo {
+                                kind: c.kind.as_str().to_string(),
+                                evidence: c.evidence.display().to_string(),
+                                detail: c.detail,
+                            })
+                            .collect(),
+                    })
+                }
+                Err(e) => Response::error(format!("cannot discover workspace at '{path}': {e}")),
             }
-            Err(e) => Response::error(format!("cannot discover workspace at '{path}': {e}")),
-        },
+        }
         RequestBody::ProcessList { workspace } => match orbit_process::snapshot() {
             Ok(graph) => {
                 let procs: Vec<&orbit_process::Process> = match &workspace {
                     Some(path) => graph.for_workspace(Path::new(path)),
                     None => graph.processes.iter().collect(),
                 };
-                bus.emit("process.snapshot", None, workspace, Some(format!("{} process(es)", procs.len())));
+                bus.emit(
+                    "process.snapshot",
+                    None,
+                    workspace,
+                    Some(format!("{} process(es)", procs.len())),
+                );
                 Response::new(ResponseBody::ProcessList {
                     processes: procs
                         .into_iter()
@@ -544,7 +665,10 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                             pid: p.pid,
                             ppid: p.ppid,
                             name: p.name.clone(),
-                            image_path: p.image_path.as_ref().map(|path| path.display().to_string()),
+                            image_path: p
+                                .image_path
+                                .as_ref()
+                                .map(|path| path.display().to_string()),
                             working_set_bytes: p.working_set_bytes,
                             thread_count: p.thread_count,
                             cpu_time_ms: p.cpu_time_ms,
@@ -563,14 +687,28 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                 // `for_workspace` pid set. A `None` workspace or a snapshot
                 // failure (best-effort, not fatal to this request) just
                 // means "don't filter."
-                let pids: Option<std::collections::HashSet<u32>> = workspace.as_deref().map(|path| {
-                    orbit_process::snapshot()
-                        .map(|graph| graph.for_workspace(Path::new(path)).iter().map(|p| p.pid).collect())
-                        .unwrap_or_default()
-                });
-                let filtered: Vec<&orbit_process::Connection> =
-                    connections.iter().filter(|c| pids.as_ref().is_none_or(|pids| pids.contains(&c.pid))).collect();
-                bus.emit("net.connections", None, workspace, Some(format!("{} connection(s)", filtered.len())));
+                let pids: Option<std::collections::HashSet<u32>> =
+                    workspace.as_deref().map(|path| {
+                        orbit_process::snapshot()
+                            .map(|graph| {
+                                graph
+                                    .for_workspace(Path::new(path))
+                                    .iter()
+                                    .map(|p| p.pid)
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    });
+                let filtered: Vec<&orbit_process::Connection> = connections
+                    .iter()
+                    .filter(|c| pids.as_ref().is_none_or(|pids| pids.contains(&c.pid)))
+                    .collect();
+                bus.emit(
+                    "net.connections",
+                    None,
+                    workspace,
+                    Some(format!("{} connection(s)", filtered.len())),
+                );
                 Response::new(ResponseBody::NetConnections {
                     connections: filtered
                         .into_iter()
@@ -592,7 +730,12 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             Ok(graph) => {
                 let statuses = orbit_workspace::environment(&graph);
                 let root = graph.root.display().to_string();
-                bus.emit("workspace.environment", None, Some(root.clone()), Some(format!("{} component(s)", statuses.len())));
+                bus.emit(
+                    "workspace.environment",
+                    None,
+                    Some(root.clone()),
+                    Some(format!("{} component(s)", statuses.len())),
+                );
                 Response::new(ResponseBody::Environment {
                     root,
                     statuses: statuses
@@ -618,13 +761,17 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             // snapshot's best-effort enrichment couldn't resolve it) is
             // silently excluded rather than shown with an unknown name —
             // same conservative default as `for_workspace` itself.
-            match (orbit_process::snapshot(), orbit_process::snapshot_connections()) {
+            match (
+                orbit_process::snapshot(),
+                orbit_process::snapshot_connections(),
+            ) {
                 (Ok(pgraph), Ok(connections)) => {
                     let procs: Vec<&orbit_process::Process> = match &workspace {
                         Some(path) => pgraph.for_workspace(Path::new(path)),
                         None => pgraph.processes.iter().collect(),
                     };
-                    let pid_names: std::collections::HashMap<u32, &str> = procs.iter().map(|p| (p.pid, p.name.as_str())).collect();
+                    let pid_names: std::collections::HashMap<u32, &str> =
+                        procs.iter().map(|p| (p.pid, p.name.as_str())).collect();
                     let services: Vec<orbit_ipc::ServiceInfo> = connections
                         .iter()
                         .filter(|c| c.state == Some(orbit_process::TcpState::Listen))
@@ -638,10 +785,17 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                             })
                         })
                         .collect();
-                    bus.emit("workspace.services", None, workspace, Some(format!("{} service(s)", services.len())));
+                    bus.emit(
+                        "workspace.services",
+                        None,
+                        workspace,
+                        Some(format!("{} service(s)", services.len())),
+                    );
                     Response::new(ResponseBody::Services { services })
                 }
-                (Err(e), _) | (_, Err(e)) => Response::error(format!("cannot discover services: {e}")),
+                (Err(e), _) | (_, Err(e)) => {
+                    Response::error(format!("cannot discover services: {e}"))
+                }
             }
         }
         // Post-roadmap (ADR-031): a real typed graph — nodes plus typed
@@ -657,13 +811,22 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
         RequestBody::Graph { path } => match orbit_workspace::discover(Path::new(&path)) {
             Ok(wgraph) => {
                 let root = wgraph.root.display().to_string();
-                let mut nodes: Vec<orbit_ipc::GraphNode> = vec![orbit_ipc::GraphNode::Workspace { root: root.clone() }];
+                let mut nodes: Vec<orbit_ipc::GraphNode> =
+                    vec![orbit_ipc::GraphNode::Workspace { root: root.clone() }];
                 let mut edges: Vec<orbit_ipc::GraphEdge> = Vec::new();
 
                 for c in &wgraph.components {
                     let idx = nodes.len();
-                    nodes.push(orbit_ipc::GraphNode::Component { kind: c.kind.as_str().to_string(), evidence: c.evidence.display().to_string(), detail: c.detail.clone() });
-                    edges.push(orbit_ipc::GraphEdge { from: 0, to: idx, kind: "has_component".to_string() });
+                    nodes.push(orbit_ipc::GraphNode::Component {
+                        kind: c.kind.as_str().to_string(),
+                        evidence: c.evidence.display().to_string(),
+                        detail: c.detail.clone(),
+                    });
+                    edges.push(orbit_ipc::GraphEdge {
+                        from: 0,
+                        to: idx,
+                        kind: "has_component".to_string(),
+                    });
                 }
 
                 // Best-effort, same as `Services`: a process/connection
@@ -672,36 +835,77 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                 if let Ok(pgraph) = orbit_process::snapshot() {
                     let procs = pgraph.for_workspace(Path::new(&path));
                     let connections = orbit_process::snapshot_connections().unwrap_or_default();
-                    let mut process_node_idx: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+                    let mut process_node_idx: std::collections::HashMap<u32, usize> =
+                        std::collections::HashMap::new();
                     for p in &procs {
                         let idx = nodes.len();
-                        nodes.push(orbit_ipc::GraphNode::Process { pid: p.pid, name: p.name.clone() });
-                        edges.push(orbit_ipc::GraphEdge { from: 0, to: idx, kind: "has_process".to_string() });
+                        nodes.push(orbit_ipc::GraphNode::Process {
+                            pid: p.pid,
+                            name: p.name.clone(),
+                        });
+                        edges.push(orbit_ipc::GraphEdge {
+                            from: 0,
+                            to: idx,
+                            kind: "has_process".to_string(),
+                        });
                         process_node_idx.insert(p.pid, idx);
                     }
-                    for c in connections.iter().filter(|c| c.state == Some(orbit_process::TcpState::Listen)) {
+                    for c in connections
+                        .iter()
+                        .filter(|c| c.state == Some(orbit_process::TcpState::Listen))
+                    {
                         if let Some(&proc_idx) = process_node_idx.get(&c.pid) {
                             let svc_idx = nodes.len();
-                            let name = procs.iter().find(|p| p.pid == c.pid).map(|p| p.name.clone()).unwrap_or_default();
-                            nodes.push(orbit_ipc::GraphNode::Service { pid: c.pid, process_name: name, protocol: c.protocol.as_str().to_string(), local_port: c.local_port });
-                            edges.push(orbit_ipc::GraphEdge { from: proc_idx, to: svc_idx, kind: "listens_on".to_string() });
+                            let name = procs
+                                .iter()
+                                .find(|p| p.pid == c.pid)
+                                .map(|p| p.name.clone())
+                                .unwrap_or_default();
+                            nodes.push(orbit_ipc::GraphNode::Service {
+                                pid: c.pid,
+                                process_name: name,
+                                protocol: c.protocol.as_str().to_string(),
+                                local_port: c.local_port,
+                            });
+                            edges.push(orbit_ipc::GraphEdge {
+                                from: proc_idx,
+                                to: svc_idx,
+                                kind: "listens_on".to_string(),
+                            });
                         }
                     }
                 }
 
-                bus.emit("workspace.graph", None, Some(root.clone()), Some(format!("{} node(s) {} edge(s)", nodes.len(), edges.len())));
-                Response::new(ResponseBody::Graph { graph: orbit_ipc::WorkspaceGraphInfo { root, nodes, edges } })
+                bus.emit(
+                    "workspace.graph",
+                    None,
+                    Some(root.clone()),
+                    Some(format!("{} node(s) {} edge(s)", nodes.len(), edges.len())),
+                );
+                Response::new(ResponseBody::Graph {
+                    graph: orbit_ipc::WorkspaceGraphInfo { root, nodes, edges },
+                })
             }
             Err(e) => Response::error(format!("cannot discover workspace at '{path}': {e}")),
         },
         RequestBody::SnapshotCreate { path } => match orbit_snapshot::create(Path::new(&path)) {
             Ok(snapshot) => {
-                let canonical = Path::new(&path).canonicalize().unwrap_or_else(|_| PathBuf::from(&path));
+                let canonical = Path::new(&path)
+                    .canonicalize()
+                    .unwrap_or_else(|_| PathBuf::from(&path));
                 let dir = orbit_snapshot::default_storage_dir(&canonical);
                 match orbit_snapshot::save(&snapshot, &dir) {
                     Ok(file) => {
-                        bus.emit("snapshot.create", None, Some(snapshot.workspace_root.clone()), Some(format!("id={}", snapshot.id)));
-                        Response::new(ResponseBody::SnapshotCreated { path: file.display().to_string(), snapshot: to_snapshot_info(snapshot) })
+                        bus.emit(
+                            "snapshot.create",
+                            None,
+                            Some(snapshot.workspace_root.clone()),
+                            Some(format!("id={}", snapshot.id)),
+                        );
+                        Response::new(ResponseBody::SnapshotCreated {
+                            path: file.display().to_string(),
+                            snapshot: to_snapshot_info(snapshot),
+                        })
                     }
                     Err(e) => Response::error(format!("cannot save snapshot: {e}")),
                 }
@@ -709,55 +913,86 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             Err(e) => Response::error(format!("cannot create snapshot for '{path}': {e}")),
         },
         RequestBody::SnapshotList { path } => match Path::new(&path).canonicalize() {
-            Ok(canonical) => match orbit_snapshot::list_for_workspace(&orbit_snapshot::default_storage_dir(&canonical)) {
+            Ok(canonical) => match orbit_snapshot::list_for_workspace(
+                &orbit_snapshot::default_storage_dir(&canonical),
+            ) {
                 Ok(ids) => Response::new(ResponseBody::SnapshotList { ids }),
                 Err(e) => Response::error(format!("cannot list snapshots: {e}")),
             },
             Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
         },
         RequestBody::SnapshotShow { path, id } => match Path::new(&path).canonicalize() {
-            Ok(canonical) => match orbit_snapshot::load(&orbit_snapshot::default_storage_dir(&canonical), &id) {
-                Ok(snapshot) => Response::new(ResponseBody::SnapshotShown { snapshot: to_snapshot_info(snapshot) }),
-                Err(e) => Response::error(format!("cannot load snapshot '{id}': {e}")),
-            },
+            Ok(canonical) => {
+                match orbit_snapshot::load(&orbit_snapshot::default_storage_dir(&canonical), &id) {
+                    Ok(snapshot) => Response::new(ResponseBody::SnapshotShown {
+                        snapshot: to_snapshot_info(snapshot),
+                    }),
+                    Err(e) => Response::error(format!("cannot load snapshot '{id}': {e}")),
+                }
+            }
             Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
         },
         RequestBody::SnapshotDiff { path, id_a, id_b } => match Path::new(&path).canonicalize() {
             Ok(canonical) => {
                 let dir = orbit_snapshot::default_storage_dir(&canonical);
-                match (orbit_snapshot::load(&dir, &id_a), orbit_snapshot::load(&dir, &id_b)) {
+                match (
+                    orbit_snapshot::load(&dir, &id_a),
+                    orbit_snapshot::load(&dir, &id_b),
+                ) {
                     (Ok(a), Ok(b)) => {
-                        bus.emit("snapshot.diff", None, Some(canonical.display().to_string()), Some(format!("{id_a}..{id_b}")));
-                        Response::new(ResponseBody::SnapshotDiffed { diff: to_diff_info(orbit_snapshot::diff(&a, &b)) })
+                        bus.emit(
+                            "snapshot.diff",
+                            None,
+                            Some(canonical.display().to_string()),
+                            Some(format!("{id_a}..{id_b}")),
+                        );
+                        Response::new(ResponseBody::SnapshotDiffed {
+                            diff: to_diff_info(orbit_snapshot::diff(&a, &b)),
+                        })
                     }
-                    (Err(e), _) | (_, Err(e)) => Response::error(format!("cannot load snapshots to diff: {e}")),
+                    (Err(e), _) | (_, Err(e)) => {
+                        Response::error(format!("cannot load snapshots to diff: {e}"))
+                    }
                 }
             }
             Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
         },
         RequestBody::SnapshotReproducePlan { path, id } => match Path::new(&path).canonicalize() {
-            Ok(canonical) => match orbit_snapshot::load(&orbit_snapshot::default_storage_dir(&canonical), &id) {
-                Ok(snapshot) => match orbit_snapshot::reproduction_plan(&snapshot, &canonical) {
-                    Ok(plan) => {
-                        bus.emit("snapshot.reproduce_plan", None, Some(canonical.display().to_string()), Some(format!("id={id} steps={}", plan.steps.len())));
-                        Response::new(ResponseBody::SnapshotReproducePlan {
-                            steps: plan
-                                .steps
-                                .into_iter()
-                                .map(|s| orbit_ipc::ReproductionStepInfo {
-                                    kind: s.kind,
-                                    snapshot_version: s.snapshot_version,
-                                    current_version: s.current_version,
-                                    command: s.command.map(|(program, args)| std::iter::once(program).chain(args).collect()),
-                                    exact: s.exact,
+            Ok(canonical) => {
+                match orbit_snapshot::load(&orbit_snapshot::default_storage_dir(&canonical), &id) {
+                    Ok(snapshot) => {
+                        match orbit_snapshot::reproduction_plan(&snapshot, &canonical) {
+                            Ok(plan) => {
+                                bus.emit(
+                                    "snapshot.reproduce_plan",
+                                    None,
+                                    Some(canonical.display().to_string()),
+                                    Some(format!("id={id} steps={}", plan.steps.len())),
+                                );
+                                Response::new(ResponseBody::SnapshotReproducePlan {
+                                    steps: plan
+                                        .steps
+                                        .into_iter()
+                                        .map(|s| orbit_ipc::ReproductionStepInfo {
+                                            kind: s.kind,
+                                            snapshot_version: s.snapshot_version,
+                                            current_version: s.current_version,
+                                            command: s.command.map(|(program, args)| {
+                                                std::iter::once(program).chain(args).collect()
+                                            }),
+                                            exact: s.exact,
+                                        })
+                                        .collect(),
                                 })
-                                .collect(),
-                        })
+                            }
+                            Err(e) => {
+                                Response::error(format!("cannot compute reproduction plan: {e}"))
+                            }
+                        }
                     }
-                    Err(e) => Response::error(format!("cannot compute reproduction plan: {e}")),
-                },
-                Err(e) => Response::error(format!("cannot load snapshot '{id}': {e}")),
-            },
+                    Err(e) => Response::error(format!("cannot load snapshot '{id}': {e}")),
+                }
+            }
             Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
         },
         RequestBody::SnapshotImageExportPlan { path, out_file } => {
@@ -774,38 +1009,76 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             let distro = orbit_workspace::wsl_distro_of(Path::new(&path));
             match Path::new(&path).canonicalize() {
                 Ok(_) => {
-                    let command = distro.as_deref().and_then(|d| orbit_snapshot::image_export_command(d, Path::new(&out_file)));
-                    bus.emit("snapshot.image_export_plan", None, Some(path.clone()), Some(format!("distro={distro:?}")));
+                    let command = distro.as_deref().and_then(|d| {
+                        orbit_snapshot::image_export_command(d, Path::new(&out_file))
+                    });
+                    bus.emit(
+                        "snapshot.image_export_plan",
+                        None,
+                        Some(path.clone()),
+                        Some(format!("distro={distro:?}")),
+                    );
                     Response::new(ResponseBody::SnapshotImageExportPlan {
                         distro,
-                        command: command.map(|(program, args)| std::iter::once(program).chain(args).collect()),
+                        command: command
+                            .map(|(program, args)| std::iter::once(program).chain(args).collect()),
                     })
                 }
                 Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
             }
         }
-        RequestBody::SnapshotImageImportPlan { in_file, distro_name, install_location } => {
-            let command = orbit_snapshot::image_import_command(&distro_name, Path::new(&install_location), Path::new(&in_file));
-            bus.emit("snapshot.image_import_plan", None, None, Some(format!("distro={distro_name}")));
-            Response::new(ResponseBody::SnapshotImageImportPlan { command: command.map(|(program, args)| std::iter::once(program).chain(args).collect()) })
+        RequestBody::SnapshotImageImportPlan {
+            in_file,
+            distro_name,
+            install_location,
+        } => {
+            let command = orbit_snapshot::image_import_command(
+                &distro_name,
+                Path::new(&install_location),
+                Path::new(&in_file),
+            );
+            bus.emit(
+                "snapshot.image_import_plan",
+                None,
+                None,
+                Some(format!("distro={distro_name}")),
+            );
+            Response::new(ResponseBody::SnapshotImageImportPlan {
+                command: command
+                    .map(|(program, args)| std::iter::once(program).chain(args).collect()),
+            })
         }
         RequestBody::SnapshotHistory { path } => match Path::new(&path).canonicalize() {
-            Ok(canonical) => match orbit_snapshot::history(&orbit_snapshot::default_storage_dir(&canonical)) {
-                Ok(entries) => {
-                    bus.emit("snapshot.history", None, Some(canonical.display().to_string()), Some(format!("{} transition(s)", entries.len())));
-                    Response::new(ResponseBody::SnapshotHistory {
-                        entries: entries
-                            .into_iter()
-                            .map(|e| orbit_ipc::SnapshotHistoryEntryInfo { from_id: e.from_id, to_id: e.to_id, diff: to_diff_info(e.diff) })
-                            .collect(),
-                    })
+            Ok(canonical) => {
+                match orbit_snapshot::history(&orbit_snapshot::default_storage_dir(&canonical)) {
+                    Ok(entries) => {
+                        bus.emit(
+                            "snapshot.history",
+                            None,
+                            Some(canonical.display().to_string()),
+                            Some(format!("{} transition(s)", entries.len())),
+                        );
+                        Response::new(ResponseBody::SnapshotHistory {
+                            entries: entries
+                                .into_iter()
+                                .map(|e| orbit_ipc::SnapshotHistoryEntryInfo {
+                                    from_id: e.from_id,
+                                    to_id: e.to_id,
+                                    diff: to_diff_info(e.diff),
+                                })
+                                .collect(),
+                        })
+                    }
+                    Err(e) => Response::error(format!("cannot compute snapshot history: {e}")),
                 }
-                Err(e) => Response::error(format!("cannot compute snapshot history: {e}")),
-            },
+            }
             Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
         },
         RequestBody::Events { limit, workspace } => {
-            let events = filtered_events(state, limit, &workspace).into_iter().map(|e| to_event_info(e, workspace.as_deref())).collect();
+            let events = filtered_events(state, limit, &workspace)
+                .into_iter()
+                .map(|e| to_event_info(e, workspace.as_deref()))
+                .collect();
             let stats = bus.stats();
             // Recorded *after* reading, so this query never sees the event
             // it itself generates — a later query sees it instead.
@@ -824,8 +1097,19 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             let events = filtered_events(state, limit, &workspace);
             let explanation = orbit_diagnostics::explain(&events, workspace.clone());
             let names = live_process_names();
-            bus.emit("diagnostics.explain", None, workspace.clone(), Some(format!("{} events, {} anomalies", explanation.total_events, explanation.anomalies.len())));
-            Response::new(ResponseBody::Diagnosis { explanation: to_explanation_info(explanation, &names) })
+            bus.emit(
+                "diagnostics.explain",
+                None,
+                workspace.clone(),
+                Some(format!(
+                    "{} events, {} anomalies",
+                    explanation.total_events,
+                    explanation.anomalies.len()
+                )),
+            );
+            Response::new(ResponseBody::Diagnosis {
+                explanation: to_explanation_info(explanation, &names),
+            })
         }
         RequestBody::BuildStart { root_pid } => {
             state.build_tracker.lock().unwrap().start(root_pid);
@@ -834,7 +1118,9 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             // so the tracked set can never grow past the root pid itself —
             // told to the caller now rather than only discovered from a
             // suspiciously small report later.
-            Response::new(ResponseBody::BuildStarted { tracking: state.etw_process_active })
+            Response::new(ResponseBody::BuildStarted {
+                tracking: state.etw_process_active,
+            })
         }
         RequestBody::BuildReport { root_pid } => {
             let tracked = state.build_tracker.lock().unwrap().snapshot(root_pid);
@@ -843,7 +1129,11 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             // cheap or not, a build's own events are almost certainly
             // still in the buffer, `recent` already bounds by the bus's
             // own capacity regardless of what's asked for.
-            let events: Vec<orbit_events::Event> = bus.recent(1_000_000).into_iter().filter(|e| e.pid.is_some_and(|pid| tracked.contains(&pid))).collect();
+            let events: Vec<orbit_events::Event> = bus
+                .recent(1_000_000)
+                .into_iter()
+                .filter(|e| e.pid.is_some_and(|pid| tracked.contains(&pid)))
+                .collect();
             let explanation = orbit_diagnostics::explain(&events, None);
             let names = live_process_names();
             // Post-roadmap (`orbit trace`, ADR-029): the raw, chronological
@@ -856,8 +1146,18 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             // is unchanged and still returned alongside it — `trace` and
             // `build`/`services launch` share one request/response, just
             // render different parts of the same real data.
-            let timeline: Vec<orbit_ipc::EventInfo> = events.into_iter().map(|e| to_event_info(e, None)).collect();
-            bus.emit("build.report", Some(root_pid), None, Some(format!("tracked={} events={}", tracked.len(), explanation.total_events)));
+            let timeline: Vec<orbit_ipc::EventInfo> =
+                events.into_iter().map(|e| to_event_info(e, None)).collect();
+            bus.emit(
+                "build.report",
+                Some(root_pid),
+                None,
+                Some(format!(
+                    "tracked={} events={}",
+                    tracked.len(),
+                    explanation.total_events
+                )),
+            );
             Response::new(ResponseBody::BuildReported {
                 explanation: to_explanation_info(explanation, &names),
                 tracked_pid_count: tracked.len(),
@@ -878,8 +1178,17 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
 /// `e.workspace` as recorded.
 fn to_event_info(e: orbit_events::Event, matched_workspace: Option<&str>) -> orbit_ipc::EventInfo {
     let timestamp_ms = to_millis(e.timestamp);
-    let workspace = e.workspace.or_else(|| matched_workspace.map(str::to_string));
-    orbit_ipc::EventInfo { id: e.id, timestamp_ms, operation: e.operation, pid: e.pid, workspace, detail: e.detail }
+    let workspace = e
+        .workspace
+        .or_else(|| matched_workspace.map(str::to_string));
+    orbit_ipc::EventInfo {
+        id: e.id,
+        timestamp_ms,
+        operation: e.operation,
+        pid: e.pid,
+        workspace,
+        detail: e.detail,
+    }
 }
 
 /// Best-effort pid -> name from a live process snapshot, cosmetic not
@@ -887,14 +1196,21 @@ fn to_event_info(e: orbit_events::Event, matched_workspace: Option<&str>) -> orb
 /// every other pid-to-name lookup in this codebase) — one Toolhelp
 /// snapshot, shared by `Diagnose` and `BuildReport` instead of two copies.
 fn live_process_names() -> std::collections::HashMap<u32, String> {
-    orbit_process::snapshot().map(|g| g.processes.into_iter().map(|p| (p.pid, p.name)).collect()).unwrap_or_default()
+    orbit_process::snapshot()
+        .map(|g| g.processes.into_iter().map(|p| (p.pid, p.name)).collect())
+        .unwrap_or_default()
 }
 
 fn to_millis(t: std::time::SystemTime) -> u64 {
-    t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    t.duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
-fn to_explanation_info(e: orbit_diagnostics::Explanation, names: &std::collections::HashMap<u32, String>) -> orbit_ipc::ExplanationInfo {
+fn to_explanation_info(
+    e: orbit_diagnostics::Explanation,
+    names: &std::collections::HashMap<u32, String>,
+) -> orbit_ipc::ExplanationInfo {
     orbit_ipc::ExplanationInfo {
         workspace: e.workspace,
         total_events: e.total_events,
@@ -927,10 +1243,31 @@ fn to_snapshot_info(s: orbit_snapshot::Snapshot) -> orbit_ipc::SnapshotInfo {
         components: s
             .components
             .into_iter()
-            .map(|c| orbit_ipc::ComponentSnapshotInfo { kind: c.kind, declared_version: c.declared_version, actual_version: c.actual_version, package_manager: c.package_manager })
+            .map(|c| orbit_ipc::ComponentSnapshotInfo {
+                kind: c.kind,
+                declared_version: c.declared_version,
+                actual_version: c.actual_version,
+                package_manager: c.package_manager,
+            })
             .collect(),
-        processes: s.processes.into_iter().map(|p| orbit_ipc::ProcessSnapshotInfo { pid: p.pid, name: p.name, image_path: p.image_path }).collect(),
-        services: s.services.into_iter().map(|sv| orbit_ipc::ServiceSnapshotInfo { process_name: sv.process_name, protocol: sv.protocol, local_port: sv.local_port }).collect(),
+        processes: s
+            .processes
+            .into_iter()
+            .map(|p| orbit_ipc::ProcessSnapshotInfo {
+                pid: p.pid,
+                name: p.name,
+                image_path: p.image_path,
+            })
+            .collect(),
+        services: s
+            .services
+            .into_iter()
+            .map(|sv| orbit_ipc::ServiceSnapshotInfo {
+                process_name: sv.process_name,
+                protocol: sv.protocol,
+                local_port: sv.local_port,
+            })
+            .collect(),
         lockfiles: s.lockfiles,
     }
 }
@@ -959,14 +1296,26 @@ mod tests {
         // absent from `live_pids`, exactly like `for_workspace` would
         // report for it now) must still be attributable via `pid_history` —
         // real image path, not a fabricated one.
-        let path = orbit_process::image_path_of(std::process::id()).expect("this process can resolve its own path");
+        let path = orbit_process::image_path_of(std::process::id())
+            .expect("this process can resolve its own path");
         let exe_dir = path.parent().unwrap().to_str().unwrap();
         let history = Mutex::new(PidHistory::new(10));
-        history.lock().unwrap().record(std::process::id(), path.clone());
+        history
+            .lock()
+            .unwrap()
+            .record(std::process::id(), path.clone());
         let live_pids = std::collections::HashSet::new(); // empty: "not currently running" per the live snapshot
 
-        assert!(pid_belongs_to_workspace(std::process::id(), &live_pids, &history, exe_dir));
-        assert!(!pid_belongs_to_workspace(999_999_999, &live_pids, &history, exe_dir), "an unrecorded pid must not match");
+        assert!(pid_belongs_to_workspace(
+            std::process::id(),
+            &live_pids,
+            &history,
+            exe_dir
+        ));
+        assert!(
+            !pid_belongs_to_workspace(999_999_999, &live_pids, &history, exe_dir),
+            "an unrecorded pid must not match"
+        );
     }
 
     #[test]
@@ -1004,8 +1353,14 @@ mod tests {
         tracker.observe_start(11, 1);
         tracker.observe_start(22, 2);
 
-        assert_eq!(tracker.snapshot(1), std::collections::HashSet::from([1, 11]));
-        assert_eq!(tracker.snapshot(2), std::collections::HashSet::from([2, 22]));
+        assert_eq!(
+            tracker.snapshot(1),
+            std::collections::HashSet::from([1, 11])
+        );
+        assert_eq!(
+            tracker.snapshot(2),
+            std::collections::HashSet::from([2, 22])
+        );
     }
 
     #[test]
@@ -1057,7 +1412,10 @@ mod tests {
         // e.g. `workspace.discover` already stamps the discovered root
         // directly (GEN 4) — an unrelated query-time match must not clobber
         // that with a different path.
-        let info = to_event_info(raw_event(None, Some(r"C:\real\root")), Some(r"C:\query\path"));
+        let info = to_event_info(
+            raw_event(None, Some(r"C:\real\root")),
+            Some(r"C:\query\path"),
+        );
         assert_eq!(info.workspace.as_deref(), Some(r"C:\real\root"));
     }
 

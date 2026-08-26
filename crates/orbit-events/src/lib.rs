@@ -79,19 +79,40 @@ pub struct EventBus {
 
 impl EventBus {
     pub fn new(capacity: usize) -> Self {
-        EventBus { inner: Mutex::new(Inner { capacity, next_id: 0, received: 0, dropped: 0, buffer: VecDeque::new() }) }
+        EventBus {
+            inner: Mutex::new(Inner {
+                capacity,
+                next_id: 0,
+                received: 0,
+                dropped: 0,
+                buffer: VecDeque::new(),
+            }),
+        }
     }
 
     /// Record one event, evicting the oldest buffered event(s) if this push
     /// exceeds capacity. Never blocks, never fails — an event bus that can
     /// reject an emit is worse than one that drops with visibility.
     /// Returns the assigned id.
-    pub fn emit(&self, operation: impl Into<String>, pid: Option<u32>, workspace: Option<String>, detail: Option<String>) -> u64 {
+    pub fn emit(
+        &self,
+        operation: impl Into<String>,
+        pid: Option<u32>,
+        workspace: Option<String>,
+        detail: Option<String>,
+    ) -> u64 {
         let mut inner = self.inner.lock().unwrap();
         let id = inner.next_id;
         inner.next_id += 1;
         inner.received += 1;
-        inner.buffer.push_back(Event { id, timestamp: SystemTime::now(), operation: operation.into(), pid, workspace, detail });
+        inner.buffer.push_back(Event {
+            id,
+            timestamp: SystemTime::now(),
+            operation: operation.into(),
+            pid,
+            workspace,
+            detail,
+        });
         while inner.buffer.len() > inner.capacity {
             inner.buffer.pop_front();
             inner.dropped += 1;
@@ -109,7 +130,12 @@ impl EventBus {
 
     pub fn stats(&self) -> BusStats {
         let inner = self.inner.lock().unwrap();
-        BusStats { received: inner.received, dropped: inner.dropped, buffered: inner.buffer.len(), capacity: inner.capacity }
+        BusStats {
+            received: inner.received,
+            dropped: inner.dropped,
+            buffered: inner.buffer.len(),
+            capacity: inner.capacity,
+        }
     }
 }
 
@@ -153,7 +179,13 @@ mod tests {
         assert_eq!(stats.received, 3);
         assert_eq!(stats.dropped, 1);
         assert_eq!(stats.buffered, 2);
-        assert_eq!(events.iter().map(|e| e.operation.as_str()).collect::<Vec<_>>(), vec!["test.2", "test.3"]);
+        assert_eq!(
+            events
+                .iter()
+                .map(|e| e.operation.as_str())
+                .collect::<Vec<_>>(),
+            vec!["test.2", "test.3"]
+        );
     }
 
     #[test]
@@ -199,7 +231,14 @@ mod tests {
 
         let events = bus.recent(10);
 
-        assert_eq!(events[0].pid, Some(4242), "an ETW-shaped event must carry its subject's pid");
-        assert_eq!(events[1].pid, None, "an event about Core itself has no subject process");
+        assert_eq!(
+            events[0].pid,
+            Some(4242),
+            "an ETW-shaped event must carry its subject's pid"
+        );
+        assert_eq!(
+            events[1].pid, None,
+            "an event about Core itself has no subject process"
+        );
     }
 }

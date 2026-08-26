@@ -17,7 +17,10 @@ use tray_icon::{
 /// the caller renders as "not running" rather than propagating an error
 /// from a background polling loop.
 fn query_status() -> Option<String> {
-    let name = orbit_ipc::PIPE_NAME.to_string().to_ns_name::<GenericNamespaced>().ok()?;
+    let name = orbit_ipc::PIPE_NAME
+        .to_string()
+        .to_ns_name::<GenericNamespaced>()
+        .ok()?;
     let mut conn = Stream::connect(name).ok()?;
     write_message(&mut conn, &Request::new(RequestBody::Status)).ok()?;
     let mut reader = BufReader::new(conn);
@@ -39,13 +42,15 @@ fn placeholder_icon() -> Icon {
     for _ in 0..(size * size) {
         rgba.extend_from_slice(&[0x2b, 0x7a, 0xe4, 0xff]);
     }
-    Icon::from_rgba(rgba, size, size).expect("a fixed, valid 16x16 RGBA buffer must build a valid icon")
+    Icon::from_rgba(rgba, size, size)
+        .expect("a fixed, valid 16x16 RGBA buffer must build a valid icon")
 }
 
 fn main() {
     let quit_item = MenuItem::new("Quit", true, None);
     let menu = Menu::new();
-    menu.append(&quit_item).expect("append to a freshly built menu cannot fail");
+    menu.append(&quit_item)
+        .expect("append to a freshly built menu cannot fail");
 
     let tray = TrayIconBuilder::new()
         .with_icon(placeholder_icon())
@@ -64,7 +69,9 @@ fn main() {
     // before writing this, not assumed).
     loop {
         unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+            };
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let _ = TranslateMessage(&msg);

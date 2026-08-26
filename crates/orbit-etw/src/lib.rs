@@ -44,14 +44,17 @@ use ferrisetw::EventRecord;
 // `Err(String)`, which `orbit-core` and the CLI both then guessed was "not
 // running elevated" — factually wrong for this cause, and no path existed to
 // recover without a human running `logman` by hand. `stop_trace_by_name`
-/// (public in `ferrisetw::trace`, explicitly documented for exactly this
-/// case — "close a trace you did not start yourself") retries the fix
+// (public in `ferrisetw::trace`, explicitly documented for exactly this
+// case — "close a trace you did not start yourself") retries the fix
 // automatically: on `AlreadyExist`, stop the stale session by its known
 // fixed name and retry starting once. If the retry still fails (a real
 // permission problem, a genuinely different error), that second error is
 // what gets returned — no infinite loop, no silent swallowing.
 fn is_already_exist(err: &TraceError) -> bool {
-    matches!(err, TraceError::EtwNativeError(EvntraceNativeError::AlreadyExist))
+    matches!(
+        err,
+        TraceError::EtwNativeError(EvntraceNativeError::AlreadyExist)
+    )
 }
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::SystemTime;
@@ -115,7 +118,9 @@ impl ProcessTrace {
 /// Fails immediately, before any events flow, if the session can't be
 /// created — most commonly `ERROR_ACCESS_DENIED` when the caller isn't an
 /// administrator.
-pub fn run_process_trace(on_event: impl FnMut(ProcessTraceEvent) + Send + Sync + 'static) -> Result<ProcessTrace, String> {
+pub fn run_process_trace(
+    on_event: impl FnMut(ProcessTraceEvent) + Send + Sync + 'static,
+) -> Result<ProcessTrace, String> {
     // `Arc<Mutex<_>>`, not a plain `move` closure, so the callback can be
     // rebuilt (cloning the `Arc`) for a retry without needing `on_event`
     // itself to be `Clone` — see the `is_already_exist` comment above.
@@ -127,8 +132,13 @@ pub fn run_process_trace(on_event: impl FnMut(ProcessTraceEvent) + Send + Sync +
                 (on_event.lock().unwrap())(event);
             }
         };
-        let provider = Provider::kernel(&kernel_providers::PROCESS_PROVIDER).add_callback(callback).build();
-        KernelTrace::new().named("OrbitProcessTrace".to_string()).enable(provider).start_and_process()
+        let provider = Provider::kernel(&kernel_providers::PROCESS_PROVIDER)
+            .add_callback(callback)
+            .build();
+        KernelTrace::new()
+            .named("OrbitProcessTrace".to_string())
+            .enable(provider)
+            .start_and_process()
     };
 
     let trace = match build() {
@@ -143,7 +153,10 @@ pub fn run_process_trace(on_event: impl FnMut(ProcessTraceEvent) + Send + Sync +
     Ok(ProcessTrace(trace))
 }
 
-fn to_process_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Option<ProcessTraceEvent> {
+fn to_process_event(
+    record: &EventRecord,
+    schema_locator: &SchemaLocator,
+) -> Option<ProcessTraceEvent> {
     let kind = match record.opcode() {
         1 => ProcessEventKind::Started,
         2 => ProcessEventKind::Exited,
@@ -167,7 +180,13 @@ fn to_process_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Opt
     let ppid = parser.try_parse::<u32>("ParentId").unwrap_or(0);
     let image_file_name = parser.try_parse::<String>("ImageFileName").ok();
 
-    Some(ProcessTraceEvent { kind, pid, ppid, image_file_name, timestamp: SystemTime::now() })
+    Some(ProcessTraceEvent {
+        kind,
+        pid,
+        ppid,
+        image_file_name,
+        timestamp: SystemTime::now(),
+    })
 }
 
 // --- Filesystem activity (GEN 6) ---
@@ -277,7 +296,9 @@ const KERNEL_FILE_PROVIDER_GUID: u128 = 0xedd08927_9cc4_4e65_b970_c2560fb5c289;
 /// elevated contract as `run_process_trace`. A `UserTrace` (not
 /// `KernelTrace` — see the module comment above), so it doesn't compete
 /// with the process trace's kernel-logger-family session at all.
-pub fn run_file_trace(on_event: impl FnMut(FileTraceEvent) + Send + Sync + 'static) -> Result<FileTrace, String> {
+pub fn run_file_trace(
+    on_event: impl FnMut(FileTraceEvent) + Send + Sync + 'static,
+) -> Result<FileTrace, String> {
     let on_event = std::sync::Arc::new(std::sync::Mutex::new(on_event));
     let build = || {
         let on_event = std::sync::Arc::clone(&on_event);
@@ -286,8 +307,14 @@ pub fn run_file_trace(on_event: impl FnMut(FileTraceEvent) + Send + Sync + 'stat
                 (on_event.lock().unwrap())(event);
             }
         };
-        let provider = Provider::by_guid(KERNEL_FILE_PROVIDER_GUID).any(FILE_TRACE_KEYWORDS).add_callback(callback).build();
-        UserTrace::new().named("OrbitFileTrace".to_string()).enable(provider).start_and_process()
+        let provider = Provider::by_guid(KERNEL_FILE_PROVIDER_GUID)
+            .any(FILE_TRACE_KEYWORDS)
+            .add_callback(callback)
+            .build();
+        UserTrace::new()
+            .named("OrbitFileTrace".to_string())
+            .enable(provider)
+            .start_and_process()
     };
 
     let trace = match build() {
@@ -312,7 +339,12 @@ fn to_file_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Option
     let parser = Parser::create(record, &schema);
     let file_name = parser.try_parse::<String>(field).ok();
 
-    Some(FileTraceEvent { kind, pid: record.process_id(), file_name, timestamp: SystemTime::now() })
+    Some(FileTraceEvent {
+        kind,
+        pid: record.process_id(),
+        file_name,
+        timestamp: SystemTime::now(),
+    })
 }
 
 // --- Network activity (GEN 7) ---
@@ -412,7 +444,9 @@ impl NetworkTrace {
 /// A third, independent `UserTrace` — can fail without affecting the other
 /// two traces, same reasoning as ADR-007's file trace being independent of
 /// the process trace.
-pub fn run_network_trace(on_event: impl FnMut(NetworkTraceEvent) + Send + Sync + 'static) -> Result<NetworkTrace, String> {
+pub fn run_network_trace(
+    on_event: impl FnMut(NetworkTraceEvent) + Send + Sync + 'static,
+) -> Result<NetworkTrace, String> {
     let on_event = std::sync::Arc::new(std::sync::Mutex::new(on_event));
     let build = || {
         let on_event = std::sync::Arc::clone(&on_event);
@@ -421,8 +455,14 @@ pub fn run_network_trace(on_event: impl FnMut(NetworkTraceEvent) + Send + Sync +
                 (on_event.lock().unwrap())(event);
             }
         };
-        let provider = Provider::by_guid(KERNEL_NETWORK_PROVIDER_GUID).any(NETWORK_TRACE_KEYWORDS).add_callback(callback).build();
-        UserTrace::new().named("OrbitNetworkTrace".to_string()).enable(provider).start_and_process()
+        let provider = Provider::by_guid(KERNEL_NETWORK_PROVIDER_GUID)
+            .any(NETWORK_TRACE_KEYWORDS)
+            .add_callback(callback)
+            .build();
+        UserTrace::new()
+            .named("OrbitNetworkTrace".to_string())
+            .enable(provider)
+            .start_and_process()
     };
 
     let trace = match build() {
@@ -437,7 +477,10 @@ pub fn run_network_trace(on_event: impl FnMut(NetworkTraceEvent) + Send + Sync +
     Ok(NetworkTrace(trace))
 }
 
-fn to_network_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Option<NetworkTraceEvent> {
+fn to_network_event(
+    record: &EventRecord,
+    schema_locator: &SchemaLocator,
+) -> Option<NetworkTraceEvent> {
     let kind = match record.event_id() {
         12 => NetworkEventKind::TcpConnectAttempted,
         13 => NetworkEventKind::TcpDisconnectIssued,
@@ -453,9 +496,23 @@ fn to_network_event(record: &EventRecord, schema_locator: &SchemaLocator) -> Opt
     let remote_addr = parse_ipv4(&parser, "daddr");
     let local_port = parse_port(&parser, "sport");
     let remote_port = parse_port(&parser, "dport");
-    let bytes = matches!(kind, NetworkEventKind::TcpDataSent | NetworkEventKind::TcpDataReceived).then(|| parser.try_parse::<u32>("size").ok()).flatten();
+    let bytes = matches!(
+        kind,
+        NetworkEventKind::TcpDataSent | NetworkEventKind::TcpDataReceived
+    )
+    .then(|| parser.try_parse::<u32>("size").ok())
+    .flatten();
 
-    Some(NetworkTraceEvent { kind, pid, local_addr, local_port, remote_addr, remote_port, bytes, timestamp: SystemTime::now() })
+    Some(NetworkTraceEvent {
+        kind,
+        pid,
+        local_addr,
+        local_port,
+        remote_addr,
+        remote_port,
+        bytes,
+        timestamp: SystemTime::now(),
+    })
 }
 
 /// TDH only formats a field as `IpAddr` when the schema declares an IPv4/v6

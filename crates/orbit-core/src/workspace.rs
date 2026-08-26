@@ -22,7 +22,9 @@ impl Workspace {
     // path identity is enough until GEN 2 needs to tell a workspace apart
     // from a bare directory, or track a workspace across a rename/move.
     pub fn identify(path: &Path) -> io::Result<Workspace> {
-        Ok(Workspace { root: path.canonicalize()? })
+        Ok(Workspace {
+            root: path.canonicalize()?,
+        })
     }
 
     pub fn id(&self) -> String {
