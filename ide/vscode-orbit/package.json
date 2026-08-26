@@ -1,0 +1,49 @@
+{
+  "name": "orbit-vscode",
+  "displayName": "Orbit",
+  "description": "Live Orbit Core status and workspace discovery, in VS Code — shells out to the real orbit CLI (--json), never re-implements its wire protocol.",
+  "version": "0.1.0",
+  "publisher": "orbit-project",
+  "private": true,
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "orbit.status",
+        "title": "Orbit: Show Core Status"
+      },
+      {
+        "command": "orbit.discover",
+        "title": "Orbit: Discover This Workspace"
+      }
+    ],
+    "configuration": {
+      "title": "Orbit",
+      "properties": {
+        "orbit.cliPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the orbit.exe CLI. Empty uses 'orbit' from PATH."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.85.0",
+    "@types/node": "^20.0.0",
+    "typescript": "^5.4.0"
+  }
+}
