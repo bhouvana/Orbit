@@ -274,7 +274,11 @@ fn events_reports_recorded_ipc_activity() {
     let resp = roundtrip(
         &name,
         Request::new(RequestBody::Events {
-            limit: 10,
+            // Same real elevated-CI burst-crowding risk already fixed
+            // elsewhere in this file (see
+            // an_events_query_does_not_observe_its_own_event) — a small
+            // window can miss the one real event this test cares about.
+            limit: 5000,
             workspace: None,
         }),
     );
@@ -293,10 +297,18 @@ fn an_events_query_does_not_observe_its_own_event() {
     let name = unique_pipe_name("events-self");
     start_server(name.clone());
 
+    // Real finding (same class as diagnose_reports_real_ipc_activity_it_
+    // generates_itself's fix): a small `limit` here was flaky on an
+    // elevated CI runner — a real process-trace startup burst (one
+    // AlreadyRunning event per already-running system process, GEN 5's
+    // documented behavior) can crowd the "ipc.events" event this test
+    // actually cares about out of a 10-event window between the two
+    // back-to-back queries. This test's real claim is about ordering, not
+    // about surviving inside the smallest possible window.
     let first = roundtrip(
         &name,
         Request::new(RequestBody::Events {
-            limit: 10,
+            limit: 5000,
             workspace: None,
         }),
     );
@@ -312,7 +324,7 @@ fn an_events_query_does_not_observe_its_own_event() {
     let second = roundtrip(
         &name,
         Request::new(RequestBody::Events {
-            limit: 10,
+            limit: 5000,
             workspace: None,
         }),
     );
