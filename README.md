@@ -4,9 +4,9 @@ A system-level developer workspace platform for Windows.
 
 Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
 
-## Status: GEN 13 — Build Intelligence
+## Status: GEN 14 — Performance Lab
 
-GEN 0 (research, no code) through GEN 12 (diagnostic engine) are complete. GEN 13 adds `orbit build <cwd> -- <command> [args...]`: launches a real, user-supplied build command (never auto-detected — no safe way to infer "the" build command across seven different build systems) and tracks its live process subtree in real time via a new pid-lineage mechanism, reporting a real measured duration plus (when elevated) a full process/file/network breakdown reusing GEN 12's `explain()` unchanged (see [ADR-016](docs/adr/016-build-intelligence.md)).
+GEN 0 (research, no code) through GEN 13 (build intelligence) are complete. GEN 14 adds `bench/orbit-bench`, a real benchmark harness, actually run against this dev machine with real repeated trials — see [docs/research/gen14-performance-lab.md](docs/research/gen14-performance-lab.md) for the actual numbers and [ADR-017](docs/adr/017-performance-lab.md) for the harness design. Run it yourself: `cargo build --workspace && ./target/debug/orbit-bench.exe`.
 
 ```
 cargo build --workspace
