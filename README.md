@@ -4,9 +4,9 @@ A system-level developer workspace platform for Windows.
 
 Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
 
-## Status: GEN 11 — Reproducible Workspaces
+## Status: GEN 12 — Diagnostic Engine
 
-GEN 0 (research, no code) through GEN 10 (workspace snapshots) are complete. GEN 11 adds `orbit snapshot reproduce <path> <id> [--apply]`: compares a saved snapshot's recorded toolchain version against the machine's current one and, for Rust (the one ecosystem with a real, verified manager here — `rustup`), offers the exact command to close the gap, labeled `(bit-for-bit — pinned exact release)` when it pins a full `major.minor.patch` version — printed by default, only executed with the explicit `--apply` flag, and always run by the CLI itself (never Core, to avoid a confused-deputy path if Core is running elevated). The bit-for-bit claim is scoped to the compiler binary itself, confirmed with a real `--apply` run. GEN 11 also adds `orbit snapshot image export/import <path> <out-file> [--apply]`: for a WSL-hosted workspace, wraps `wsl --export`/`--import` for a genuinely stronger guarantee — the whole distro filesystem, not just one toolchain (see [ADR-010](docs/adr/010-environment-reproduction.md)).
+GEN 0 (research, no code) through GEN 11 (reproducible workspaces) are complete. GEN 12 adds `orbit diagnose [limit] [workspace-path]`: real event-count aggregation by category and process, timeline windows, and rate-based anomaly detection over the event bus GEN 4-8 already built — no new observation mechanism, and no causal claims (see [ADR-015](docs/adr/015-diagnostic-engine.md)).
 
 ```
 cargo build --workspace
@@ -32,9 +32,10 @@ cargo test --workspace
 ./target/debug/orbit.exe snapshot image import <file> <name> <location>     # restore it as a new distro
 ./target/debug/orbit.exe events               # what Core has done recently — live etw.process_*/etw.file_*/etw.net_* events if elevated
 ./target/debug/orbit.exe events 50 <path>     # only events whose pid belongs to a process under <path>
+./target/debug/orbit.exe diagnose [limit] [path]  # event counts by category/process, timeline window, rate anomalies
 ```
 
-Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare, on-disk persistence). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-014](docs/adr/014-environment-engine.md) (plus [ADR-009](docs/adr/009-snapshot-model.md)) for what was actually built and why.
+Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-015](docs/adr/015-diagnostic-engine.md) (plus [ADR-009](docs/adr/009-snapshot-model.md)) for what was actually built and why.
 
 ### GEN 0 — Research and Windows Lab
 
