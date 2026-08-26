@@ -31,5 +31,6 @@ Format: [`000-template.md`](000-template.md). An ADR is written **after** the de
 | 025 | [Process tree/inspect, memory top, fs hotspots](025-process-memory-fs-visibility.md) | post-roadmap | accepted |
 | 026 | [Per-process CPU time, `orbit cpu`](026-per-process-cpu-time.md) | post-roadmap | accepted |
 | 027 | [`process kill` / `services stop`](027-process-kill.md) | post-roadmap | accepted |
+| 028 | [Network bandwidth](028-network-bandwidth.md) | post-roadmap | accepted |
 
 This table grows as generations reveal decisions GEN 0 couldn't anticipate — it's a living backlog, not a fixed spec.
