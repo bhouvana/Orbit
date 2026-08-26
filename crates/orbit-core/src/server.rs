@@ -443,6 +443,30 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             }
             Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
         },
+        RequestBody::SnapshotReproducePlan { path, id } => match Path::new(&path).canonicalize() {
+            Ok(canonical) => match orbit_snapshot::load(&orbit_snapshot::default_storage_dir(&canonical), &id) {
+                Ok(snapshot) => match orbit_snapshot::reproduction_plan(&snapshot, &canonical) {
+                    Ok(plan) => {
+                        bus.emit("snapshot.reproduce_plan", None, Some(canonical.display().to_string()), Some(format!("id={id} steps={}", plan.steps.len())));
+                        Response::new(ResponseBody::SnapshotReproducePlan {
+                            steps: plan
+                                .steps
+                                .into_iter()
+                                .map(|s| orbit_ipc::ReproductionStepInfo {
+                                    kind: s.kind,
+                                    snapshot_version: s.snapshot_version,
+                                    current_version: s.current_version,
+                                    command: s.command.map(|(program, args)| std::iter::once(program).chain(args).collect()),
+                                })
+                                .collect(),
+                        })
+                    }
+                    Err(e) => Response::error(format!("cannot compute reproduction plan: {e}")),
+                },
+                Err(e) => Response::error(format!("cannot load snapshot '{id}': {e}")),
+            },
+            Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
+        },
         RequestBody::Events { limit, workspace } => {
             // GEN 8 correlation (ADR-013), extended: same pid-set cross-
             // reference `ProcessList`/`NetConnections` use for currently-
