@@ -1,11 +1,24 @@
 //! IPC foundation (directive §24): the server half. One request, one
 //! response, one connection — a CLI invocation connects, asks one thing,
 //! gets one answer, disconnects.
-//! ponytail: no persistent multi-request sessions, no async runtime.
-//! Connections are handled one at a time on the accept loop's own thread —
-//! no per-connection thread spawn, which is enough at GEN 1-4 CLI-invocation
-//! volume. Revisit when a client needs to hold a session open (a streaming
-//! `watch` command, say) or genuine concurrent load shows up.
+//!
+//! GEN 16 (directive §29, Failure Injection) found a real bug in what used
+//! to be here: connections were handled one at a time on the accept loop's
+//! own thread, and `read_line` (inside `handle_connection`) has no timeout —
+//! so a single client that connected and never finished sending a request
+//! line blocked *every other client*, forever, not just itself. A real
+//! denial-of-service, found by inspecting the code rather than waiting to
+//! hit it in practice. The fix tried first — `set_recv_timeout`/manual
+//! `set_nonblocking` polling — is not here: both were tested for real and
+//! found genuinely unsafe on this project's actual target platform (see
+//! `orbit-ipc/src/lib.rs`'s own note on that dead end, and
+//! `docs/adr/019-failure-and-recovery.md`). The real fix is thread-per-
+//! connection instead: each accepted connection now gets its own thread, so
+//! a hung connection only ever blocks itself. Plain blocking
+//! `read_message`/`write_message` (GEN 1, unchanged) are correct and
+//! reliable — the earlier ponytail note about *not* spawning a thread per
+//! connection is superseded by this generation's real evidence that the
+//! synchronous design has a real cost, not a hypothetical one.
 
 use crate::config::Config;
 use crate::workspace::Workspace;
@@ -305,13 +318,23 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
         }
     };
 
-    let state = ServerState { pid: std::process::id(), started: Instant::now(), bus, pid_history, build_tracker, etw_process_active, etw_file_active, etw_network_active };
+    // GEN 16: `Arc` so each connection's own thread (below) can hold a real,
+    // owned handle to the shared state instead of borrowing across a thread
+    // boundary that has no lifetime tying it back to `run`'s stack frame.
+    let state = Arc::new(ServerState { pid: std::process::id(), started: Instant::now(), bus, pid_history, build_tracker, etw_process_active, etw_file_active, etw_network_active });
 
     for conn in listener.incoming() {
         // A single bad connection attempt (e.g. the peer vanished mid-accept)
         // must not take the server down.
         if let Ok(conn) = conn {
-            handle_connection(conn, &state);
+            // GEN 16: one thread per connection — see this module's doc
+            // comment for why. A hung connection (or a slow one, or a
+            // connection whose peer never reads its response) now only
+            // ever blocks its own thread, never the accept loop, so the
+            // next connection is accepted and served immediately
+            // regardless of what any earlier connection is doing.
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || handle_connection(conn, &state));
         }
     }
     Ok(())
