@@ -682,6 +682,98 @@ fn build_start_then_report_round_trips_over_real_ipc() {
     }
 }
 
+// --- GEN 16: Failure and Recovery ---
+
+#[test]
+fn a_hung_connection_that_never_sends_a_complete_line_does_not_block_other_clients() {
+    // Real regression test for a real bug (docs/adr/019-failure-and-recovery.md):
+    // before GEN 16, the accept loop handled connections one at a time on
+    // its own thread with no timeout on the blocking read — a single client
+    // that connected and never finished sending a request line blocked
+    // *every other client*, forever, not just itself. GEN 16's real fix is
+    // thread-per-connection (not a timeout — see orbit-ipc's own note on
+    // why a timeout-based fix was tried and reverted): a hung connection
+    // now only ever blocks its own thread, so a legitimate second client is
+    // served immediately, not merely "eventually."
+    let name = unique_pipe_name("hung");
+    start_server(name.clone());
+
+    // The "attacker": connects, writes nothing, never closes. Kept alive
+    // for the whole test (dropped at scope end).
+    let _hung = connect(&name);
+
+    // A legitimate second client must be served promptly — a generous
+    // bound (5s) for a real op that GEN 14 measured in the tens of
+    // microseconds, chosen to catch a real regression back to blocking
+    // behavior without making the test flaky on a loaded machine.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let name2 = name.clone();
+    std::thread::spawn(move || {
+        let resp = roundtrip(&name2, Request::new(RequestBody::Ping));
+        let _ = tx.send(resp);
+    });
+
+    let resp = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a legitimate client must be served promptly, even with a hung connection open elsewhere");
+    assert!(matches!(resp.body, ResponseBody::Pong { .. }));
+}
+
+#[test]
+fn a_corrupted_snapshot_file_is_an_error_response_not_a_crash() {
+    let name = unique_pipe_name("snap-corrupt");
+    start_server(name.clone());
+    let dir = temp_snapshot_workspace("corrupt");
+
+    let create_resp = roundtrip(&name, Request::new(RequestBody::SnapshotCreate { path: dir.display().to_string() }));
+    let id = match create_resp.body {
+        ResponseBody::SnapshotCreated { snapshot, .. } => snapshot.id,
+        other => panic!("expected SnapshotCreated, got {other:?}"),
+    };
+    // A second real snapshot, so `history()` below actually has a pair to
+    // load — with only one saved snapshot, `history()` never calls `load()`
+    // at all (nothing to diff against), so corrupting it wouldn't exercise
+    // the real failure path this test exists to check.
+    let mut second = orbit_snapshot::create(&dir).unwrap();
+    second.id = format!("{id}1"); // guaranteed distinct
+    let storage_dir = orbit_snapshot::default_storage_dir(&dir.canonicalize().unwrap());
+    orbit_snapshot::save(&second, &storage_dir).unwrap();
+    // Real corruption: overwrite the first real saved file with garbage bytes.
+    std::fs::write(storage_dir.join(format!("{id}.json")), b"not json at all {{{").unwrap();
+
+    let show_resp = roundtrip(&name, Request::new(RequestBody::SnapshotShow { path: dir.display().to_string(), id: id.clone() }));
+    assert!(matches!(show_resp.body, ResponseBody::Error { .. }), "corrupted on-disk state must be a real error, not a crash");
+
+    let history_resp = roundtrip(&name, Request::new(RequestBody::SnapshotHistory { path: dir.display().to_string() }));
+    assert!(matches!(history_resp.body, ResponseBody::Error { .. }), "a corrupted snapshot must also fail history cleanly, not crash");
+
+    // The server must keep serving after touching corrupted on-disk state.
+    let ping_resp = roundtrip(&name, Request::new(RequestBody::Ping));
+    assert!(matches!(ping_resp.body, ResponseBody::Pong { .. }));
+}
+
+#[test]
+fn process_list_survives_a_real_burst_of_short_lived_processes() {
+    // Directive §29 / roadmap GEN 16 "process storms": real churn, not
+    // simulated — a background thread rapidly spawns and reaps real child
+    // processes while the main thread hammers ProcessList concurrently.
+    let name = unique_pipe_name("storm");
+    start_server(name.clone());
+
+    let spawner = std::thread::spawn(|| {
+        for _ in 0..30 {
+            let _ = std::process::Command::new("cmd").args(["/C", "exit", "0"]).status();
+        }
+    });
+
+    for _ in 0..10 {
+        let resp = roundtrip(&name, Request::new(RequestBody::ProcessList { workspace: None }));
+        assert!(matches!(resp.body, ResponseBody::ProcessList { .. }), "ProcessList must never fail under real process churn");
+    }
+
+    spawner.join().unwrap();
+}
+
 #[test]
 fn unsupported_protocol_version_gets_an_error_response() {
     let name = unique_pipe_name("badversion");
