@@ -1,0 +1,31 @@
+# Real winget installer manifest. Real SHA256 below is computed from the
+# actual zip built and staged for the v0.1.0 GitHub Release
+# (orbit-v0.1.0-x64.zip, cargo build --workspace --release, this exact
+# commit) -- not a placeholder. If the release contents ever change without
+# a version bump, this hash must be recomputed (Get-FileHash -Algorithm
+# SHA256) or winget's own install-time verification will correctly refuse
+# to install a mismatched file.
+# Schema: https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: bhouvana.Orbit
+PackageVersion: 0.1.0
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.17763.0
+InstallModes:
+  - silent
+  - silentWithProgress
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: orbit.exe
+    PortableCommandAlias: orbit
+  - RelativeFilePath: orbit-core.exe
+    PortableCommandAlias: orbit-core
+  - RelativeFilePath: orbit-tray.exe
+    PortableCommandAlias: orbit-tray
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/bhouvana/Orbit/releases/download/v0.1.0/orbit-v0.1.0-x64.zip
+    InstallerSha256: A8FE9666C7C3535816EFFA461BC32F296DB35DB108D0A6873D30942E41047648
+ManifestType: installer
+ManifestVersion: 1.6.0

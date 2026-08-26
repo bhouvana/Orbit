@@ -12,6 +12,7 @@ generation as a hypothesis to verify against a real machine, not a feature to sh
 ![Tests](https://img.shields.io/badge/tests-136%20passing-1f8f6e?style=flat-square)
 ![ADRs](https://img.shields.io/badge/design%20decisions-32%20ADRs-b5790c?style=flat-square)
 ![Version](https://img.shields.io/badge/version-0.1.0-b5790c?style=flat-square)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
 
 </div>
 
@@ -320,6 +321,16 @@ orbit graph .              # the same workspace as a real typed node/edge graph
 `install.ps1 -LinkOnly` re-links `PATH` without rebuilding. The script requires `cargo`
 already installed and will tell you plainly (not silently install a toolchain) if it
 isn't.
+
+### Prebuilt binaries / winget
+
+A real `v0.1.0` [GitHub Release](https://github.com/bhouvana/Orbit/releases/tag/v0.1.0)
+carries a zipped, prebuilt `orbit.exe`/`orbit-core.exe`/`orbit-tray.exe` (x64) if you'd
+rather not build from source. A correct, schema-validated winget manifest is prepared
+at [`packaging/winget/`](packaging/winget/) — not yet submitted to
+`microsoft/winget-pkgs` (a real external PR to Microsoft's own repo, held for explicit
+review before it goes out; see that directory's own README for status and the exact
+submission steps).
 
 ### From source, without the installer
 

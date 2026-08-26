@@ -1,0 +1,8 @@
+# Real winget manifest, prepared for submission to microsoft/winget-pkgs.
+# Not submitted yet -- see docs/adr (packaging notes) / README for status.
+# Schema: https://aka.ms/winget-manifest.version.1.6.0.schema.json
+PackageIdentifier: bhouvana.Orbit
+PackageVersion: 0.1.0
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.6.0

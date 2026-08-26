@@ -1,0 +1,29 @@
+# Schema: https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: bhouvana.Orbit
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: Bhuvan
+PublisherUrl: https://github.com/bhouvana
+PublisherSupportUrl: https://github.com/bhouvana/Orbit/issues
+PackageName: Orbit
+PackageUrl: https://github.com/bhouvana/Orbit
+License: MIT
+LicenseUrl: https://github.com/bhouvana/Orbit/blob/master/LICENSE
+Copyright: Copyright (c) 2026 Bhuvan
+ShortDescription: A system-level developer workspace platform for Windows -- real Win32/ETW process, filesystem, and network observability, environment validation, and workspace snapshots.
+Description: |
+  Orbit understands a developer's workspace as a first-class object: Git state,
+  toolchain/dependency versions, running processes, listening services, and
+  filesystem/network activity, correlated through a real client/server
+  architecture (Orbit Core speaks Win32 and Windows ETW; the Orbit CLI is a
+  thin, never-elevated client). Every mechanism is real, documented Win32/ETW
+  -- no kernel driver, no invented APIs. See the project README for the full,
+  honestly-scoped feature list and what it does not (yet) do.
+Tags:
+  - developer-tools
+  - windows
+  - etw
+  - devops
+  - cli
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

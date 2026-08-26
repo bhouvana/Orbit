@@ -6,3 +6,5 @@
 *.sys
 .vs/
 *.user
+# Release artifacts (built and uploaded to GitHub Releases, not committed)
+/*.zip
