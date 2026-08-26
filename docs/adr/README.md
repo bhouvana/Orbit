@@ -22,5 +22,6 @@ Format: [`000-template.md`](000-template.md). An ADR is written **after** the de
 | 013 | [Workspace event correlation](013-workspace-event-correlation.md) | GEN 8 | accepted |
 | 014 | [Environment Engine](014-environment-engine.md) | GEN 9 | accepted |
 | 018 | [Workspace Time Travel](018-workspace-time-travel.md) | GEN 15 | accepted |
+| 019 | [Failure and Recovery](019-failure-and-recovery.md) | GEN 16 | accepted |
 
 This table grows as generations reveal decisions GEN 0 couldn't anticipate — it's a living backlog, not a fixed spec.
