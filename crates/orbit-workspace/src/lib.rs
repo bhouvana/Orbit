@@ -181,14 +181,26 @@ pub fn git_commit(root: &Path) -> Option<String> {
 /// when Orbit itself runs inside WSL) is worth flagging — directive §9/§32
 /// GEN 2 explicitly lists WSL among what Orbit should recognize.
 fn wsl_detail(root: &Path) -> Option<String> {
-    let s = root.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\wsl$\").or_else(|| s.strip_prefix(r"\\wsl.localhost\")) {
-        return Some(rest.split(['\\', '/']).next().unwrap_or("unknown").to_string());
+    if let Some(distro) = wsl_distro_of(root) {
+        return Some(distro);
     }
     if Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists() {
         return Some("host".to_string());
     }
     None
+}
+
+/// The WSL distro name a workspace root lives under, when it does — the
+/// path-prefix half of `wsl_detail` above, split out because GEN 11's
+/// image export (`orbit-snapshot`) needs a real, `wsl --export`-able
+/// distro name specifically, not `wsl_detail`'s "host" case (Orbit itself
+/// running inside WSL, which has no distro name to export from the
+/// Windows side).
+pub fn wsl_distro_of(root: &Path) -> Option<String> {
+    let s = root.to_string_lossy();
+    s.strip_prefix(r"\\wsl$\")
+        .or_else(|| s.strip_prefix(r"\\wsl.localhost\"))
+        .map(|rest| rest.split(['\\', '/']).next().unwrap_or("unknown").to_string())
 }
 
 // --- Environment Engine (GEN 9) ---
@@ -480,6 +492,14 @@ mod tests {
     fn wsl_path_prefix_is_parsed_for_distro_name() {
         assert_eq!(wsl_detail(Path::new(r"\\wsl$\Ubuntu\home\dev\project")), Some("Ubuntu".to_string()));
         assert_eq!(wsl_detail(Path::new(r"\\wsl.localhost\Debian\home\dev")), Some("Debian".to_string()));
+    }
+
+    #[test]
+    fn wsl_distro_of_matches_real_distro_names_on_this_dev_machine() {
+        // Ubuntu is really registered on this dev machine (`wsl --list
+        // --verbose`), so this is a real name, not an arbitrary fixture.
+        assert_eq!(wsl_distro_of(Path::new(r"\\wsl$\Ubuntu\home\dev")), Some("Ubuntu".to_string()));
+        assert_eq!(wsl_distro_of(Path::new(r"C:\Users\dev\project")), None, "an ordinary Windows path has no WSL distro");
     }
 
     #[test]
