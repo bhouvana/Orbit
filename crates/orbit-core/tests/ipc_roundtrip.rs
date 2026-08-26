@@ -373,6 +373,100 @@ fn services_filtered_by_a_bogus_workspace_path_is_an_empty_list_not_an_error() {
     }
 }
 
+fn temp_snapshot_workspace(test: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("orbit-gen10-ipc-{test}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn snapshot_create_then_list_then_show_round_trips_over_real_ipc() {
+    let name = unique_pipe_name("snap-create");
+    start_server(name.clone());
+    let dir = temp_snapshot_workspace("create");
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+
+    let create_resp = roundtrip(&name, Request::new(RequestBody::SnapshotCreate { path: dir.display().to_string() }));
+    let (id, path) = match create_resp.body {
+        ResponseBody::SnapshotCreated { snapshot, path } => {
+            assert!(snapshot.components.iter().any(|c| c.kind == "rust"));
+            (snapshot.id, path)
+        }
+        other => panic!("expected SnapshotCreated, got {other:?}"),
+    };
+    assert!(std::path::Path::new(&path).is_file(), "the snapshot must really be written to disk at the reported path");
+
+    let list_resp = roundtrip(&name, Request::new(RequestBody::SnapshotList { path: dir.display().to_string() }));
+    match list_resp.body {
+        ResponseBody::SnapshotList { ids } => assert_eq!(ids, vec![id.clone()]),
+        other => panic!("expected SnapshotList, got {other:?}"),
+    }
+
+    let show_resp = roundtrip(&name, Request::new(RequestBody::SnapshotShow { path: dir.display().to_string(), id: id.clone() }));
+    match show_resp.body {
+        ResponseBody::SnapshotShown { snapshot } => assert_eq!(snapshot.id, id),
+        other => panic!("expected SnapshotShown, got {other:?}"),
+    }
+}
+
+#[test]
+fn snapshot_create_for_a_missing_path_is_an_error_response_not_a_crash() {
+    let name = unique_pipe_name("snap-missing");
+    start_server(name.clone());
+
+    let resp = roundtrip(&name, Request::new(RequestBody::SnapshotCreate { path: "Z:\\definitely-does-not-exist-8f3c1a".to_string() }));
+
+    assert!(matches!(resp.body, ResponseBody::Error { .. }));
+}
+
+#[test]
+fn snapshot_show_of_an_unknown_id_is_an_error_response_not_a_crash() {
+    let name = unique_pipe_name("snap-show-missing");
+    start_server(name.clone());
+    let dir = temp_snapshot_workspace("show-missing");
+
+    let resp = roundtrip(&name, Request::new(RequestBody::SnapshotShow { path: dir.display().to_string(), id: "99999999999".to_string() }));
+
+    assert!(matches!(resp.body, ResponseBody::Error { .. }));
+}
+
+#[test]
+fn snapshot_diff_reports_a_real_component_change_between_two_saved_snapshots() {
+    let name = unique_pipe_name("snap-diff");
+    start_server(name.clone());
+    let dir = temp_snapshot_workspace("diff");
+
+    // First snapshot: no components yet.
+    let first = roundtrip(&name, Request::new(RequestBody::SnapshotCreate { path: dir.display().to_string() }));
+    let id_a = match first.body {
+        ResponseBody::SnapshotCreated { snapshot, .. } => snapshot.id,
+        other => panic!("expected SnapshotCreated, got {other:?}"),
+    };
+
+    // A real change to the workspace, then a second, independently-created
+    // snapshot with a distinct id (writing directly via orbit_snapshot,
+    // already a real dependency of orbit-core, to avoid a same-second
+    // timestamp collision with the first IPC-created snapshot rather than
+    // sleeping in a test).
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    let mut second = orbit_snapshot::create(&dir).unwrap();
+    second.id = format!("{id_a}1"); // guaranteed distinct from id_a
+    let storage_dir = orbit_snapshot::default_storage_dir(&dir.canonicalize().unwrap());
+    orbit_snapshot::save(&second, &storage_dir).unwrap();
+
+    let diff_resp =
+        roundtrip(&name, Request::new(RequestBody::SnapshotDiff { path: dir.display().to_string(), id_a: id_a.clone(), id_b: second.id.clone() }));
+
+    match diff_resp.body {
+        ResponseBody::SnapshotDiffed { diff } => {
+            assert_eq!(diff.components_added, vec!["rust".to_string()]);
+            assert!(diff.components_removed.is_empty());
+        }
+        other => panic!("expected SnapshotDiffed, got {other:?}"),
+    }
+}
+
 #[test]
 fn unsupported_protocol_version_gets_an_error_response() {
     let name = unique_pipe_name("badversion");
