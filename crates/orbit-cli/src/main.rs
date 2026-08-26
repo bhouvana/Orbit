@@ -23,6 +23,7 @@ commands:\n  \
   process tree [workspace-path]      parent/child process tree\n  \
   process inspect <pid>              full detail for one process\n  \
   memory [limit] [workspace-path]    processes sorted by working set, largest first\n  \
+  cpu [limit] [workspace-path]       processes sorted by accumulated CPU time, largest first\n  \
   fs hotspots [workspace-path] [event-limit]   recent file create/delete events aggregated by path (elevated only)\n  \
   net [workspace-path]\n  \
   env <path>\n  \
@@ -79,6 +80,10 @@ fn main() {
             // already use.
             let n = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(10);
             memory_top(args.next(), n)
+        }
+        Some("cpu") => {
+            let n = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(10);
+            cpu_top(args.next(), n)
         }
         Some("fs") => match args.next().as_deref() {
             Some("hotspots") => {
@@ -633,6 +638,7 @@ fn process_inspect(pid: u32) -> Result<(), String> {
             println!("name:        {}", p.name);
             println!("threads:     {}", p.thread_count);
             println!("working set: {}", p.working_set_bytes.map(|b| format!("{}K", b / 1024)).unwrap_or_else(|| "?".to_string()));
+            println!("cpu time:    {}", p.cpu_time_ms.map(|ms| format!("{ms}ms")).unwrap_or_else(|| "?".to_string()));
             println!("image path:  {}", p.image_path.as_deref().unwrap_or("?"));
             let children: Vec<&orbit_ipc::ProcessInfo> = processes.iter().filter(|c| c.ppid == pid && c.pid != pid).collect();
             if children.is_empty() {
@@ -668,6 +674,38 @@ fn memory_top(workspace: Option<String>, n: usize) -> Result<(), String> {
     for p in processes.into_iter().take(n) {
         let rss = p.working_set_bytes.map(|b| format!("{}K", b / 1024)).unwrap_or_else(|| "?".to_string());
         println!("{:<10} {:<8} {:<24} {}", rss, p.pid, p.name, p.image_path.as_deref().unwrap_or("?"));
+    }
+    Ok(())
+}
+
+/// `orbit cpu [limit] [workspace-path]` — real, sorts the existing
+/// `ProcessList` response by `cpu_time_ms` descending client-side. Real,
+/// new *data*, not a new mechanism at the CLI layer: `orbit_process`
+/// (post-roadmap, ADR-025's continuation) now captures accumulated
+/// kernel+user CPU time for every process it can open, via the same
+/// `GetProcessTimes` call `self_cpu_time_ms` already used for Core's own
+/// process — verified against Microsoft's own docs that
+/// `PROCESS_QUERY_LIMITED_INFORMATION` (the access right `enrich()`
+/// already opens every handle with) is sufficient, not assumed.
+/// **Real, honest limitation**: this is *accumulated* time since process
+/// start, not a live "% CPU right now" rate — a rate needs two readings
+/// and a wall-clock delta (the same bracket pattern GEN 14's own CPU
+/// overhead measurement used), not attempted here.
+fn cpu_top(workspace: Option<String>, n: usize) -> Result<(), String> {
+    let mut processes = match request(RequestBody::ProcessList { workspace })? {
+        ResponseBody::ProcessList { processes } => processes,
+        ResponseBody::Error { message } => {
+            eprintln!("orbit-core error: {message}");
+            std::process::exit(1);
+        }
+        other => return Err(format!("unexpected response: {other:?}")),
+    };
+    processes.sort_by_key(|p| std::cmp::Reverse(p.cpu_time_ms.unwrap_or(0)));
+
+    println!("{:<12} {:<8} {:<24} PATH", "CPU TIME", "PID", "NAME");
+    for p in processes.into_iter().take(n) {
+        let cpu = p.cpu_time_ms.map(|ms| format!("{ms}ms")).unwrap_or_else(|| "?".to_string());
+        println!("{:<12} {:<8} {:<24} {}", cpu, p.pid, p.name, p.image_path.as_deref().unwrap_or("?"));
     }
     Ok(())
 }
