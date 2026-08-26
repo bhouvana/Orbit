@@ -6,7 +6,7 @@ Orbit's thesis: a developer workspace — source, toolchain, processes, services
 
 ## Status: GEN 11 — Reproducible Workspaces
 
-GEN 0 (research, no code) through GEN 10 (workspace snapshots) are complete. GEN 11 adds `orbit snapshot reproduce <path> <id> [--apply]`: compares a saved snapshot's recorded toolchain version against the machine's current one and, for Rust (the one ecosystem with a real, verified manager here — `rustup`), offers the exact command to close the gap — printed by default, only executed with the explicit `--apply` flag, and always run by the CLI itself (never Core, to avoid a confused-deputy path if Core is running elevated). No bit-for-bit reproducibility claimed (see [ADR-010](docs/adr/010-environment-reproduction.md)).
+GEN 0 (research, no code) through GEN 10 (workspace snapshots) are complete. GEN 11 adds `orbit snapshot reproduce <path> <id> [--apply]`: compares a saved snapshot's recorded toolchain version against the machine's current one and, for Rust (the one ecosystem with a real, verified manager here — `rustup`), offers the exact command to close the gap, labeled `(bit-for-bit — pinned exact release)` when it pins a full `major.minor.patch` version — printed by default, only executed with the explicit `--apply` flag, and always run by the CLI itself (never Core, to avoid a confused-deputy path if Core is running elevated). The bit-for-bit claim is scoped to the compiler binary itself, confirmed with a real `--apply` run, not the whole workspace (see [ADR-010](docs/adr/010-environment-reproduction.md)).
 
 ```
 cargo build --workspace
