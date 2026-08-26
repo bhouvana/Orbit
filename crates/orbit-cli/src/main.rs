@@ -28,7 +28,8 @@ commands:\n  \
   events [limit] [workspace-path]\n  \
   diagnose [limit] [workspace-path]\n  \
   build <cwd> -- <command> [args...]\n  \
-  terminal install\n\n\
+  terminal install\n  \
+  doctor [path]          real health-check report: Core reachability, telemetry, environment, toolchain presence, services\n\n\
 flags:\n  \
   --json       print the raw response as JSON instead of formatted text\n  \
   --help, -h   print this message";
@@ -168,6 +169,7 @@ fn main() {
             Some("install") => terminal_install(),
             _ => Err("usage: orbit terminal install".to_string()),
         },
+        Some("doctor") => doctor(args.next()),
         Some(other) => Err(format!("unknown command '{other}'. Run 'orbit --help' for the full command list.")),
         // Unreachable: `command == None` is handled by the early `--help`
         // check above, before this match ever runs.
@@ -448,6 +450,97 @@ fn validate(path: String) -> Result<(), String> {
         std::process::exit(1);
     }
     println!("\nvalidation OK for {path} — {} component(s) checked", statuses.len());
+    Ok(())
+}
+
+/// `orbit doctor [path]` — post-roadmap (`plans/PLAN-doctor.md`, not a new
+/// numbered generation). A real health-check report, not a new mechanism:
+/// composes existing requests (`Ping`, `Status`, `Environment`, `Services`)
+/// plus a real, direct toolchain-presence check (git/docker/wsl via
+/// `--version`) — the exact same non-mutating presence probe
+/// `orbit-snapshot` already uses for `rustup`/`wsl` (ADR-010), reused a
+/// third time, not reinvented. Deliberately does **not** attempt
+/// port-conflict detection against a "well-known ports" list or
+/// filesystem-scan for "installed but not on PATH" tools — both would be
+/// exactly the kind of unverified, ecosystem-specific guessing this
+/// project's own history (ADR-010's Docker-image-name case, ADR-016's
+/// build-command case) has repeatedly found wrong without a real manifest
+/// to source it from. Each check is independent and best-effort: one
+/// failing check doesn't stop the rest from running.
+fn doctor(path: Option<String>) -> Result<(), String> {
+    println!("=== Orbit Doctor ===\n");
+    let mut issues = 0usize;
+
+    println!("-- core --");
+    match request(RequestBody::Ping) {
+        Ok(ResponseBody::Pong { pid, version }) => {
+            println!("  OK   orbit-core reachable (pid={pid} v{version})");
+            match request(RequestBody::Status) {
+                Ok(ResponseBody::Status { etw_process_active, etw_file_active, etw_network_active, .. }) => {
+                    if etw_process_active || etw_file_active || etw_network_active {
+                        println!("  OK   telemetry active (process={etw_process_active} file={etw_file_active} net={etw_network_active})");
+                    } else {
+                        println!("  INFO telemetry inactive (not running elevated) — process/file/network events unavailable");
+                    }
+                }
+                _ => println!("  WARN could not read Core status"),
+            }
+        }
+        _ => {
+            issues += 1;
+            println!("  FAIL orbit-core not reachable — start it: orbit-core.exe");
+        }
+    }
+
+    println!("\n-- toolchain presence --");
+    for name in ["git", "docker", "wsl"] {
+        let found = std::process::Command::new(name).arg("--version").output().is_ok_and(|o| o.status.success());
+        println!("  {:<4} {name}", if found { "OK" } else { "-" });
+    }
+
+    if let Some(path) = &path {
+        println!("\n-- environment: {path} --");
+        match request(RequestBody::Environment { path: path.clone() }) {
+            Ok(ResponseBody::Environment { statuses, .. }) => {
+                for s in &statuses {
+                    let verdict = match (s.declared.as_deref(), s.matches) {
+                        (None, _) => "skip".to_string(),
+                        (Some(_), Some(true)) => "OK".to_string(),
+                        (Some(d), Some(false)) => {
+                            issues += 1;
+                            format!("FAIL declared {d}, actual {}", s.actual.as_deref().unwrap_or("?"))
+                        }
+                        (Some(d), None) => {
+                            issues += 1;
+                            format!("FAIL declared {d}, not found on PATH")
+                        }
+                    };
+                    println!("  {:<8} {verdict}", s.kind);
+                }
+            }
+            Ok(ResponseBody::Error { message }) => println!("  FAIL {message}"),
+            _ => println!("  WARN could not read environment"),
+        }
+
+        println!("\n-- services: {path} --");
+        match request(RequestBody::Services { workspace: Some(path.clone()) }) {
+            Ok(ResponseBody::Services { services }) => {
+                if services.is_empty() {
+                    println!("  (nothing listening)");
+                } else {
+                    for s in &services {
+                        println!("  {} {} :{}", s.process_name, s.protocol, s.local_port);
+                    }
+                }
+            }
+            _ => println!("  WARN could not read services"),
+        }
+    }
+
+    println!("\n{}", if issues == 0 { "no issues found".to_string() } else { format!("{issues} issue(s) found") });
+    if issues > 0 {
+        std::process::exit(1);
+    }
     Ok(())
 }
 
