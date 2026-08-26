@@ -97,6 +97,17 @@ pub enum RequestBody {
     /// anomaly detection over recent events (GEN 12) — same `workspace`/
     /// `limit` semantics as `Events`, reusing its exact filter.
     Diagnose { workspace: Option<String>, limit: usize },
+    /// Start tracking a build's live process subtree (GEN 13) — `root_pid`
+    /// is a process the *caller* already spawned (never Core; see
+    /// `docs/adr/016-build-intelligence.md` for why execution deliberately
+    /// stays client-side, same confused-deputy reasoning ADR-010 already
+    /// established). Core grows the tracked set in real time as its own
+    /// process trace reports new children.
+    BuildStart { root_pid: u32 },
+    /// Snapshot and stop tracking `root_pid`'s subtree, returning a real
+    /// `orbit_diagnostics::Explanation` over whatever events were
+    /// attributed to it.
+    BuildReport { root_pid: u32 },
 }
 
 /// Wire form of `orbit_workspace::Component`. `orbit-ipc` intentionally does
@@ -356,6 +367,11 @@ pub enum ResponseBody {
     SnapshotImageExportPlan { distro: Option<String>, command: Option<Vec<String>> },
     SnapshotImageImportPlan { command: Option<Vec<String>> },
     Diagnosis { explanation: ExplanationInfo },
+    /// `tracking: false` means the process trace isn't active (unelevated)
+    /// — the tracked set will never grow past the root pid itself. Told
+    /// up front, not discovered from a suspiciously empty report later.
+    BuildStarted { tracking: bool },
+    BuildReported { explanation: ExplanationInfo, tracked_pid_count: usize, elevated: bool },
     /// The request was well-formed but couldn't be satisfied, or was
     /// malformed/unsupported-version. Never a crash, always this instead.
     Error { message: String },
