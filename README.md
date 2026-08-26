@@ -4,9 +4,9 @@ A system-level developer workspace platform for Windows.
 
 Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
 
-## Status: GEN 19 — Orbit User Experience
+## Status: GEN 20 — Capstone (roadmap complete)
 
-GEN 0 (research, no code) through GEN 18 (large-scale workspace graph) are complete. GEN 19 adds four UX surfaces, chosen by the user from six real, differently-scoped roadmap options: CLI polish (`--json`, `--help`), a Windows Terminal profile installer, a VS Code extension (`ide/vscode-orbit/`, shells the CLI's `--json` mode), and a system tray icon (`crates/orbit-tray`). See [ADR-022](docs/adr/022-orbit-user-experience.md).
+GEN 0 through GEN 20 are complete — the full planned generational arc. GEN 20 closed three real gaps in the roadmap's own named flow (`orbit init`, `orbit validate`, "launch services") by reusing what already existed rather than inventing new mechanisms, then ran the whole `clone → init → validate → launch → observe → explain → snapshot → reproduce` flow for real against a fresh clone — see [docs/research/gen20-capstone-walkthrough.md](docs/research/gen20-capstone-walkthrough.md) for the real, captured output and [ADR-023](docs/adr/023-capstone.md) for what this generation does and does not claim. This is the end of the planned roadmap, not a claim the product is finished — real, named gaps remain open (see ADR-023's Limitations and every prior generation's own).
 
 ```
 ./target/debug/orbit.exe --help                 # real usage text, exit 0
@@ -24,6 +24,8 @@ cargo test --workspace
 ./target/debug/orbit.exe ping        # pong from orbit-core (pid ..., v0.1.0)
 ./target/debug/orbit.exe status      # reports etw.process=/etw.file=/etw.net=/cpu_time=
 ./target/debug/orbit.exe workspace .
+./target/debug/orbit.exe init <path>      # discover + environment + services in one view
+./target/debug/orbit.exe validate <path>  # pass/fail on declared vs. actual toolchain versions (real exit code)
 ./target/debug/orbit.exe discover .  # git (branch), rust, node, ... — whatever this dir contains
 ./target/debug/orbit.exe ps          # every process visible to this session
 ./target/debug/orbit.exe ps <path>   # processes whose executable lives under <path>
@@ -44,9 +46,10 @@ cargo test --workspace
 ./target/debug/orbit.exe events 50 <path>     # only events whose pid belongs to a process under <path>
 ./target/debug/orbit.exe diagnose [limit] [path]  # event counts by category/process, timeline window, rate anomalies
 ./target/debug/orbit.exe build <cwd> -- <command> [args...]  # launch and observe a real build command
+./target/debug/orbit.exe services launch <cwd> -- <command> [args...]  # same mechanism, for a service instead of a build
 ```
 
-Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare/history, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection), `crates/orbit-tray` (system tray status icon), `bench/orbit-bench` (real repeated-trial benchmark harness). `ide/vscode-orbit/` (separate TypeScript subproject, VS Code extension). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-022](docs/adr/022-orbit-user-experience.md) for what was actually built and why.
+Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare/history, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection), `crates/orbit-tray` (system tray status icon), `bench/orbit-bench` (real repeated-trial benchmark harness). `ide/vscode-orbit/` (separate TypeScript subproject, VS Code extension). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-023](docs/adr/023-capstone.md) for what was actually built and why.
 
 ### GEN 0 — Research and Windows Lab
 
