@@ -4,9 +4,18 @@ A system-level developer workspace platform for Windows.
 
 Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
 
-## Status: GEN 18 — Large-Scale Workspace Graph
+## Status: GEN 19 — Orbit User Experience
 
-GEN 0 (research, no code) through GEN 17 (security hardening) are complete. GEN 18 stress-tested Orbit's real mechanisms at real scale (5,000-file directories, 500 bound listeners, 300 saved snapshots, 200 actively-churning processes) via GEN 14's benchmark harness. Three scaled cleanly; the fourth — process snapshotting under real process churn — showed a real, unexplained tail-latency blowup, documented honestly as unfixed follow-up rather than papered over. See [ADR-021](docs/adr/021-large-scale-workspace-graph.md) and [docs/research/gen18-large-scale.md](docs/research/gen18-large-scale.md).
+GEN 0 (research, no code) through GEN 18 (large-scale workspace graph) are complete. GEN 19 adds four UX surfaces, chosen by the user from six real, differently-scoped roadmap options: CLI polish (`--json`, `--help`), a Windows Terminal profile installer, a VS Code extension (`ide/vscode-orbit/`, shells the CLI's `--json` mode), and a system tray icon (`crates/orbit-tray`). See [ADR-022](docs/adr/022-orbit-user-experience.md).
+
+```
+./target/debug/orbit.exe --help                 # real usage text, exit 0
+./target/debug/orbit.exe --json ping             # any command + --json -> raw ResponseBody as JSON
+./target/debug/orbit.exe terminal install        # register an "Orbit" Windows Terminal profile
+./target/debug/orbit-tray.exe                    # tray icon, live Core status in the tooltip, Quit menu item
+```
+
+`ide/vscode-orbit/`: `npm install && npm run compile`, then `F5` in VS Code to run it (Extension Development Host) — see its own README for real, non-interactive verification via `smoke-test.js`.
 
 ```
 cargo build --workspace
@@ -37,7 +46,7 @@ cargo test --workspace
 ./target/debug/orbit.exe build <cwd> -- <command> [args...]  # launch and observe a real build command
 ```
 
-Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare/history, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection), `bench/orbit-bench` (real repeated-trial benchmark harness). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-021](docs/adr/021-large-scale-workspace-graph.md) for what was actually built and why.
+Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare/history, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection), `crates/orbit-tray` (system tray status icon), `bench/orbit-bench` (real repeated-trial benchmark harness). `ide/vscode-orbit/` (separate TypeScript subproject, VS Code extension). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-022](docs/adr/022-orbit-user-experience.md) for what was actually built and why.
 
 ### GEN 0 — Research and Windows Lab
 

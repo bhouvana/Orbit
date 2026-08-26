@@ -25,5 +25,6 @@ Format: [`000-template.md`](000-template.md). An ADR is written **after** the de
 | 019 | [Failure and Recovery](019-failure-and-recovery.md) | GEN 16 | accepted |
 | 020 | [Security Hardening](020-security-hardening.md) | GEN 17 | accepted |
 | 021 | [Large-Scale Workspace Graph](021-large-scale-workspace-graph.md) | GEN 18 | accepted |
+| 022 | [Orbit User Experience](022-orbit-user-experience.md) | GEN 19 | accepted |
 
 This table grows as generations reveal decisions GEN 0 couldn't anticipate — it's a living backlog, not a fixed spec.
