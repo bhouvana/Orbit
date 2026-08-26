@@ -20,6 +20,10 @@ commands:\n  \
   workspace <path>\n  \
   discover <path>\n  \
   ps [workspace-path]\n  \
+  process tree [workspace-path]      parent/child process tree\n  \
+  process inspect <pid>              full detail for one process\n  \
+  memory [limit] [workspace-path]    processes sorted by working set, largest first\n  \
+  fs hotspots [workspace-path] [event-limit]   recent file create/delete events aggregated by path (elevated only)\n  \
   net [workspace-path]\n  \
   env <path>\n  \
   services [workspace-path]\n  \
@@ -62,6 +66,28 @@ fn main() {
         },
         Some("ps") => send(RequestBody::ProcessList { workspace: args.next() }, json),
         Some("net") => send(RequestBody::NetConnections { workspace: args.next() }, json),
+        Some("process") => match args.next().as_deref() {
+            Some("tree") => process_tree(args.next()),
+            Some("inspect") => match args.next().and_then(|s| s.parse::<u32>().ok()) {
+                Some(pid) => process_inspect(pid),
+                None => Err("usage: orbit process inspect <pid>".to_string()),
+            },
+            _ => Err("usage: orbit process <tree|inspect> ...".to_string()),
+        },
+        Some("memory") => {
+            // Same [limit] [workspace-path] convention `events`/`diagnose`
+            // already use.
+            let n = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(10);
+            memory_top(args.next(), n)
+        }
+        Some("fs") => match args.next().as_deref() {
+            Some("hotspots") => {
+                let workspace = args.next();
+                let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(500);
+                fs_hotspots(workspace, limit)
+            }
+            _ => Err("usage: orbit fs hotspots [workspace-path] [event-limit]".to_string()),
+        },
         Some("env") => match args.next() {
             Some(path) => send(RequestBody::Environment { path }, json),
             None => Err("usage: orbit env <path>".to_string()),
@@ -540,6 +566,164 @@ fn doctor(path: Option<String>) -> Result<(), String> {
     println!("\n{}", if issues == 0 { "no issues found".to_string() } else { format!("{issues} issue(s) found") });
     if issues > 0 {
         std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// `orbit process tree [workspace-path]` — real composition over the
+/// existing `ProcessList` request, not a new mechanism: `orbit_process`
+/// already has a `children_of()` parent/child query (GEN 3) internally,
+/// never before surfaced as a real tree view. Built client-side from the
+/// same flat pid/ppid list `ps` already prints, same "reuse over rebuild"
+/// precedent every prior generation's CLI composition has used.
+fn process_tree(workspace: Option<String>) -> Result<(), String> {
+    let processes = match request(RequestBody::ProcessList { workspace })? {
+        ResponseBody::ProcessList { processes } => processes,
+        ResponseBody::Error { message } => {
+            eprintln!("orbit-core error: {message}");
+            std::process::exit(1);
+        }
+        other => return Err(format!("unexpected response: {other:?}")),
+    };
+
+    let pids: std::collections::HashSet<u32> = processes.iter().map(|p| p.pid).collect();
+    // A root is any process whose parent isn't in this same list — either
+    // truly top-level or its parent is outside the current filter/already
+    // exited (§36's "parent already exited is not an inconsistency",
+    // applied identically here).
+    let mut roots: Vec<&orbit_ipc::ProcessInfo> = processes.iter().filter(|p| !pids.contains(&p.ppid) || p.ppid == p.pid).collect();
+    roots.sort_by_key(|p| p.pid);
+
+    fn print_node(p: &orbit_ipc::ProcessInfo, all: &[orbit_ipc::ProcessInfo], depth: usize, seen: &mut std::collections::HashSet<u32>) {
+        if !seen.insert(p.pid) {
+            return; // guards against a malformed/self-referential ppid cycle
+        }
+        println!("{}{} (pid={})", "  ".repeat(depth), p.name, p.pid);
+        let mut children: Vec<&orbit_ipc::ProcessInfo> = all.iter().filter(|c| c.ppid == p.pid && c.pid != p.pid).collect();
+        children.sort_by_key(|c| c.pid);
+        for c in children {
+            print_node(c, all, depth + 1, seen);
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    for r in roots {
+        print_node(r, &processes, 0, &mut seen);
+    }
+    Ok(())
+}
+
+/// `orbit process inspect <pid>` — real, filters the existing
+/// `ProcessList` response to one pid client-side rather than adding a new
+/// Core-side single-pid request; the cost is the same `ps` already pays.
+fn process_inspect(pid: u32) -> Result<(), String> {
+    let processes = match request(RequestBody::ProcessList { workspace: None })? {
+        ResponseBody::ProcessList { processes } => processes,
+        ResponseBody::Error { message } => {
+            eprintln!("orbit-core error: {message}");
+            std::process::exit(1);
+        }
+        other => return Err(format!("unexpected response: {other:?}")),
+    };
+
+    match processes.iter().find(|p| p.pid == pid) {
+        Some(p) => {
+            println!("pid:         {}", p.pid);
+            println!("ppid:        {}", p.ppid);
+            println!("name:        {}", p.name);
+            println!("threads:     {}", p.thread_count);
+            println!("working set: {}", p.working_set_bytes.map(|b| format!("{}K", b / 1024)).unwrap_or_else(|| "?".to_string()));
+            println!("image path:  {}", p.image_path.as_deref().unwrap_or("?"));
+            let children: Vec<&orbit_ipc::ProcessInfo> = processes.iter().filter(|c| c.ppid == pid && c.pid != pid).collect();
+            if children.is_empty() {
+                println!("children:    (none)");
+            } else {
+                println!("children:    {}", children.iter().map(|c| format!("{} (pid={})", c.name, c.pid)).collect::<Vec<_>>().join(", "));
+            }
+            Ok(())
+        }
+        None => {
+            eprintln!("no process with pid {pid} is currently visible to this session");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `orbit memory [limit] [workspace-path]` — real, sorts the existing
+/// `ProcessList` response by `working_set_bytes` descending client-side.
+/// No new mechanism: `orbit_process::enrich()` (GEN 3) has always captured
+/// working-set size, never before surfaced sorted/ranked.
+fn memory_top(workspace: Option<String>, n: usize) -> Result<(), String> {
+    let mut processes = match request(RequestBody::ProcessList { workspace })? {
+        ResponseBody::ProcessList { processes } => processes,
+        ResponseBody::Error { message } => {
+            eprintln!("orbit-core error: {message}");
+            std::process::exit(1);
+        }
+        other => return Err(format!("unexpected response: {other:?}")),
+    };
+    processes.sort_by_key(|p| std::cmp::Reverse(p.working_set_bytes.unwrap_or(0)));
+
+    println!("{:<10} {:<8} {:<24} PATH", "WORKING SET", "PID", "NAME");
+    for p in processes.into_iter().take(n) {
+        let rss = p.working_set_bytes.map(|b| format!("{}K", b / 1024)).unwrap_or_else(|| "?".to_string());
+        println!("{:<10} {:<8} {:<24} {}", rss, p.pid, p.name, p.image_path.as_deref().unwrap_or("?"));
+    }
+    Ok(())
+}
+
+/// `orbit fs hotspots [workspace-path] [event-limit]` — real aggregation
+/// over the existing `Events` request (GEN 4/6), the same "aggregate what
+/// already exists, no new telemetry" precedent GEN 12's diagnostics engine
+/// established. Filesystem events only exist when Core's file ETW trace is
+/// active (elevated, GEN 6) — an empty result unelevated is expected, not
+/// a bug, same as every other elevated-only feature in this codebase.
+/// **Real, honest limitation**: the path is extracted as the last
+/// whitespace-separated token of the event's freeform `detail` text (no
+/// structured path field exists on the wire yet) — a real, working
+/// approximation, but wrong for a path containing a space. Named here, not
+/// hidden.
+fn fs_hotspots(workspace: Option<String>, limit: usize) -> Result<(), String> {
+    let events = match request(RequestBody::Events { limit, workspace })? {
+        ResponseBody::Events { events, stats } => {
+            if stats.dropped > 0 {
+                println!("(warning: {} event(s) dropped from the buffer before this query — counts below are a lower bound)", stats.dropped);
+            }
+            events
+        }
+        ResponseBody::Error { message } => {
+            eprintln!("orbit-core error: {message}");
+            std::process::exit(1);
+        }
+        other => return Err(format!("unexpected response: {other:?}")),
+    };
+
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for e in &events {
+        // Only the three real file-activity events carry a path in
+        // `detail` — NOT `etw.file_started_tracing`/`etw.file_unavailable`
+        // (startup diagnostics, no path). A real bug caught by running
+        // this against a live Core (workflow discipline): a loose
+        // `starts_with("etw.file")` prefix matched `etw.file_unavailable`
+        // too, and its error text got counted as a "path."
+        if !matches!(e.operation.as_str(), "etw.file_created" | "etw.file_deleted" | "etw.file_other") {
+            continue;
+        }
+        if let Some(path) = e.detail.as_deref().and_then(|d| d.split_whitespace().last()) {
+            *counts.entry(path.to_string()).or_insert(0) += 1;
+        }
+    }
+
+    if counts.is_empty() {
+        println!("no filesystem events in the current buffer (needs an elevated Core — see 'orbit status')");
+        return Ok(());
+    }
+
+    let mut ranked: Vec<(String, usize)> = counts.into_iter().collect();
+    ranked.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    println!("{:<8} PATH", "COUNT");
+    for (path, count) in ranked.into_iter().take(20) {
+        println!("{count:<8} {path}");
     }
     Ok(())
 }
