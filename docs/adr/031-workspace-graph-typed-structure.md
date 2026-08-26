@@ -30,7 +30,7 @@ Every fact this graph needs already exists as a live query: `orbit_workspace::di
 
 ## Verification
 
-`cargo build --workspace` clean. `cargo test --workspace`: 134 passed, 0 failed (unchanged — this feature adds no new automated test; see Limitations). Real binary run against this repo, live `orbit-core.exe`: `orbit graph .` printed a real tree — `git`/`rust` components, and both `orbit-core.exe` and `orbit.exe`'s own real pids as `has_process` nodes (this project's own dogfood pattern — no listening service was open at the time, so no `Service` node appeared, which is the correct empty case, not a bug). `orbit graph . --dot` emitted valid DOT with matching node/edge counts.
+`cargo build --workspace` clean. `cargo test --workspace`: 136 passed, 0 failed (134 + 2 new: `graph_reports_a_typed_workspace_node_plus_component_node_for_a_recognized_workspace`, `graph_for_a_missing_path_is_an_error_response_not_a_crash`, following the exact same real-temp-directory pattern `workspace_discover_reports_components_for_a_recognized_workspace` already established). Real binary run against this repo, live `orbit-core.exe`: `orbit graph .` printed a real tree — `git`/`rust` components, and both `orbit-core.exe` and `orbit.exe`'s own real pids as `has_process` nodes (this project's own dogfood pattern — no listening service was open at the time, so no `Service` node appeared, which is the correct empty case, not a bug). `orbit graph . --dot` emitted valid DOT with matching node/edge counts.
 
 ## Performance implications
 
@@ -50,4 +50,4 @@ See Options above.
 
 ## Limitations
 
-**No dedicated automated test was added** — verified only by a real live binary run, the same standard ADR-024's `doctor` used. A `cargo test`-level regression test (spinning up a real Core, discovering this repo, asserting node/edge counts) is a real, named, still-open gap, not claimed as covered. **Not wired into `orbit init`** — `init` still prints its three sections separately; unifying them under this graph is a real, deliberately deferred follow-up, not attempted here to keep this change additive and low-risk. **Service nodes only cover `Listen`-state connections**, the same scope `services` already had — outbound/established connections are not modeled as graph edges.
+**Not wired into `orbit init`** — `init` still prints its three sections separately; unifying them under this graph is a real, deliberately deferred follow-up, not attempted here to keep this change additive and low-risk. **Service nodes only cover `Listen`-state connections**, the same scope `services` already had — outbound/established connections are not modeled as graph edges.
