@@ -425,3 +425,18 @@ pub fn read_message<R: BufRead, T: DeserializeOwned>(mut r: R) -> io::Result<Opt
         .map(Some)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
+
+// GEN 16 (directive §29) tried a deadline-bounded variant of these two
+// functions here, built on `set_nonblocking` + a manual poll loop, after
+// finding that `set_recv_timeout`/`set_send_timeout` are hard `Unsupported`
+// on this project's actual target platform (verified against `interprocess`
+// 2.4.3's own source). That attempt is **not** here: real testing (the
+// exact discipline this whole project has followed since GEN 5) found it
+// genuinely unreliable — `interprocess`'s Windows nonblocking mode is built
+// on the legacy `PIPE_NOWAIT` flag (`SetNamedPipeHandleState`), which
+// produced real, reproducible truncated-read and broken-pipe failures under
+// this suite's own real IPC tests. Not a tuning problem; the underlying
+// primitive itself isn't safe to build on here. Reverted in favor of a
+// thread-per-connection fix on the server side instead (`orbit-core`'s
+// `server::run`) — plain blocking `read_message`/`write_message`, unchanged,
+// remain correct and reliable. See `docs/adr/019-failure-and-recovery.md`.
