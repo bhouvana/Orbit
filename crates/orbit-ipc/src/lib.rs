@@ -93,6 +93,12 @@ pub enum RequestBody {
     /// new distro — a standalone operation, no workspace path needed.
     /// Read-only, computes only.
     SnapshotImageImportPlan { in_file: String, distro_name: String, install_location: String },
+    /// Every saved snapshot for `path`, oldest first, paired with a real
+    /// diff against the one before it (GEN 15, directive §16, "Workspace
+    /// Time Travel") — a timeline of *observed* changes over the only real
+    /// historical corpus this project has (explicitly saved snapshots), not
+    /// an automatic capture mechanism. Read-only.
+    SnapshotHistory { path: String },
     /// Resource attribution, timeline reconstruction, and rate-based
     /// anomaly detection over recent events (GEN 12) — same `workspace`/
     /// `limit` semantics as `Events`, reusing its exact filter.
@@ -205,6 +211,11 @@ pub struct SnapshotInfo {
     pub components: Vec<ComponentSnapshotInfo>,
     pub processes: Vec<ProcessSnapshotInfo>,
     pub services: Vec<ServiceSnapshotInfo>,
+    /// `(lockfile name, content hash)` pairs, GEN 15. `#[serde(default)]`
+    /// so a client parsing an older server's response (no such field)
+    /// still succeeds — same pattern `EventInfo::pid` already established.
+    #[serde(default)]
+    pub lockfiles: Vec<(String, String)>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -259,6 +270,18 @@ pub struct SnapshotDiffInfo {
     pub processes_removed: Vec<String>,
     pub services_added: Vec<String>,
     pub services_removed: Vec<String>,
+    /// Lockfile names whose content changed, GEN 15. `#[serde(default)]`,
+    /// same reasoning as `SnapshotInfo::lockfiles`.
+    #[serde(default)]
+    pub dependencies_changed: Vec<String>,
+}
+
+/// Wire form of `orbit_snapshot::SnapshotHistoryEntry` (GEN 15).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SnapshotHistoryEntryInfo {
+    pub from_id: String,
+    pub to_id: String,
+    pub diff: SnapshotDiffInfo,
 }
 
 /// Wire forms of `orbit_diagnostics`'s types (GEN 12). `orbit-ipc` doesn't
@@ -360,6 +383,7 @@ pub enum ResponseBody {
     SnapshotList { ids: Vec<String> },
     SnapshotShown { snapshot: SnapshotInfo },
     SnapshotDiffed { diff: SnapshotDiffInfo },
+    SnapshotHistory { entries: Vec<SnapshotHistoryEntryInfo> },
     SnapshotReproducePlan { steps: Vec<ReproductionStepInfo> },
     /// `distro: None` means `path`'s root isn't WSL-hosted at all;
     /// `distro: Some(_)` with `command: None` means it is, but `wsl.exe`
