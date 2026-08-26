@@ -61,6 +61,11 @@ dashboard. It integrates with all of these; it doesn't reduce itself to any one 
 detection, toolchain/version status, and running services into one real report — no
 new mechanism, three existing requests composed client-side.
 
+**See it as an actual graph.** `orbit graph <path>` (`--dot` for Graphviz) returns a
+real typed `nodes`/`edges` structure — workspace → components, processes, and the
+listening services those processes hold open — not just a flat list
+([ADR-031](docs/adr/031-workspace-graph-typed-structure.md)).
+
 **Validate an environment with a real exit code.** `orbit validate <path>` checks
 declared vs. actual toolchain versions and fails (exit 1) on a real mismatch —
 scriptable, CI-usable.
@@ -295,6 +300,7 @@ writing this README: a real `cargo build --workspace --release`, real binaries c
 orbit doctor              # real health check
 orbit-core.exe            # start Core (add "Run as Administrator" for live ETW)
 orbit init .               # understand whatever directory you're standing in
+orbit graph .              # the same workspace as a real typed node/edge graph
 ```
 
 `install.ps1 -LinkOnly` re-links `PATH` without rebuilding. The script requires `cargo`
@@ -358,17 +364,21 @@ Per `CLAUDE.md` §41's Honesty Rule, restated directly rather than left implicit
   no packaging/code-signing/auto-update story.
 - **Not fully explained.** The GEN 18 process-churn tail-latency spike (961ms worst
   case) is real, reproduced, and still not root-caused.
-- **Not connection-flood hardened.** GEN 16 fixed one hung connection blocking
-  everyone; a sustained flood of many simultaneous connections is still unbounded
-  (named directly in ADR-020's Limitations).
+- **Connection flood is bounded now, not unlimited.** GEN 16 fixed one hung
+  connection blocking everyone; ADR-030 added a real 64-connection cap with a
+  bounded rejection past it — 64 is a chosen constant, not derived from a formal
+  capacity model, and this is local IPC, not network-facing.
 - **Not re-benchmarked elevated.** GEN 14's real repeated-trial numbers are all
   unelevated; the "full telemetry" cost is still whatever single-trial numbers earlier
   ADRs produced.
-- **Not a real Workspace Graph yet.** `CLAUDE.md` §6 describes a typed, persistent,
-  queryable graph as the central abstraction; what exists is several independent flat
-  stores joined at query time by shared keys (pid, path, workspace root) — real,
-  documented at every point it came up (see ADR-013's "correlation lives as a query
-  capability, not a graph schema change"), not the literal structure in the diagram.
+- **Workspace Graph is now real but partial, not the full vision.** `orbit graph`
+  ([ADR-031](docs/adr/031-workspace-graph-typed-structure.md)) returns an actual typed
+  `nodes: Vec<GraphNode>` / `edges: Vec<GraphEdge>` structure (workspace → components,
+  processes, and the listening services those processes hold open) instead of only
+  flat stores joined at query time — but it's not persistent, not incremental, and not
+  wired into every command (`init` still composes three separate flat requests rather
+  than calling this). `CLAUDE.md` §6's full typed/persistent/queryable/versioned graph
+  is still not the literal structure everywhere else in the codebase.
 - **`trace`/`replay` is a real first slice, not the full vision** — one command's
   tracked window, not arbitrary time-window capture/export/replay
   ([ADR-029](docs/adr/029-trace-timeline.md)).
