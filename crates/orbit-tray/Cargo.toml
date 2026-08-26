@@ -1,0 +1,19 @@
+[package]
+name = "orbit-tray"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "orbit-tray"
+path = "src/main.rs"
+
+[dependencies]
+orbit-ipc = { path = "../orbit-ipc" }
+interprocess = "2"
+# GEN 19: a real, focused tray-icon crate (not a full GUI framework) —
+# see docs/adr/022-orbit-user-experience.md for why this and not a
+# hand-rolled Shell_NotifyIcon + WNDCLASS + WndProc from scratch.
+tray-icon = "0.24"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }
