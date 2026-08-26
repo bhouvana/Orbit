@@ -519,6 +519,64 @@ fn snapshot_reproduce_plan_for_an_unknown_id_is_an_error_response_not_a_crash() 
 }
 
 #[test]
+fn snapshot_image_export_plan_reports_no_distro_for_an_ordinary_windows_workspace() {
+    let name = unique_pipe_name("image-export-none");
+    start_server(name.clone());
+    // This repo's own real root is a plain Windows path, not WSL-hosted -
+    // a real negative case, not a fixture.
+    let root = std::env::current_dir().unwrap();
+
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotImageExportPlan { path: root.display().to_string(), out_file: r"C:\temp\out.tar".to_string() }),
+    );
+
+    match resp.body {
+        ResponseBody::SnapshotImageExportPlan { distro, command } => {
+            assert_eq!(distro, None);
+            assert_eq!(command, None);
+        }
+        other => panic!("expected SnapshotImageExportPlan, got {other:?}"),
+    }
+}
+
+#[test]
+fn snapshot_image_export_plan_for_a_missing_path_is_an_error_response_not_a_crash() {
+    let name = unique_pipe_name("image-export-missing");
+    start_server(name.clone());
+
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotImageExportPlan { path: "Z:\\definitely-does-not-exist-8f3c1a".to_string(), out_file: "out.tar".to_string() }),
+    );
+
+    assert!(matches!(resp.body, ResponseBody::Error { .. }));
+}
+
+#[test]
+fn snapshot_image_import_plan_offers_a_real_wsl_command_over_ipc() {
+    let name = unique_pipe_name("image-import");
+    start_server(name.clone());
+
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotImageImportPlan {
+            in_file: r"C:\temp\ubuntu.tar".to_string(),
+            distro_name: "UbuntuCopy".to_string(),
+            install_location: r"C:\wsl\ubuntu-copy".to_string(),
+        }),
+    );
+
+    match resp.body {
+        ResponseBody::SnapshotImageImportPlan { command } => {
+            let cmd = command.expect("wsl.exe is really on this machine's PATH");
+            assert_eq!(cmd, vec!["wsl".to_string(), "--import".to_string(), "UbuntuCopy".to_string(), r"C:\wsl\ubuntu-copy".to_string(), r"C:\temp\ubuntu.tar".to_string()]);
+        }
+        other => panic!("expected SnapshotImageImportPlan, got {other:?}"),
+    }
+}
+
+#[test]
 fn unsupported_protocol_version_gets_an_error_response() {
     let name = unique_pipe_name("badversion");
     start_server(name.clone());
