@@ -588,6 +588,21 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             bus.emit("snapshot.image_import_plan", None, None, Some(format!("distro={distro_name}")));
             Response::new(ResponseBody::SnapshotImageImportPlan { command: command.map(|(program, args)| std::iter::once(program).chain(args).collect()) })
         }
+        RequestBody::SnapshotHistory { path } => match Path::new(&path).canonicalize() {
+            Ok(canonical) => match orbit_snapshot::history(&orbit_snapshot::default_storage_dir(&canonical)) {
+                Ok(entries) => {
+                    bus.emit("snapshot.history", None, Some(canonical.display().to_string()), Some(format!("{} transition(s)", entries.len())));
+                    Response::new(ResponseBody::SnapshotHistory {
+                        entries: entries
+                            .into_iter()
+                            .map(|e| orbit_ipc::SnapshotHistoryEntryInfo { from_id: e.from_id, to_id: e.to_id, diff: to_diff_info(e.diff) })
+                            .collect(),
+                    })
+                }
+                Err(e) => Response::error(format!("cannot compute snapshot history: {e}")),
+            },
+            Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
+        },
         RequestBody::Events { limit, workspace } => {
             let events = filtered_events(state, limit, &workspace).into_iter().map(|e| to_event_info(e, workspace.as_deref())).collect();
             let stats = bus.stats();
@@ -699,6 +714,7 @@ fn to_snapshot_info(s: orbit_snapshot::Snapshot) -> orbit_ipc::SnapshotInfo {
             .collect(),
         processes: s.processes.into_iter().map(|p| orbit_ipc::ProcessSnapshotInfo { pid: p.pid, name: p.name, image_path: p.image_path }).collect(),
         services: s.services.into_iter().map(|sv| orbit_ipc::ServiceSnapshotInfo { process_name: sv.process_name, protocol: sv.protocol, local_port: sv.local_port }).collect(),
+        lockfiles: s.lockfiles,
     }
 }
 
@@ -712,6 +728,7 @@ fn to_diff_info(d: orbit_snapshot::SnapshotDiff) -> orbit_ipc::SnapshotDiffInfo 
         processes_removed: d.processes_removed,
         services_added: d.services_added,
         services_removed: d.services_removed,
+        dependencies_changed: d.dependencies_changed,
     }
 }
 
