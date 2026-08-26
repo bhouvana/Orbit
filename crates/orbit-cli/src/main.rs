@@ -78,10 +78,14 @@ fn main() {
             let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(20);
             send(RequestBody::Events { limit, workspace: args.next() })
         }
+        Some("diagnose") => {
+            let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(200);
+            send(RequestBody::Diagnose { limit, workspace: args.next() })
+        }
         Some(other) => Err(format!(
-            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | env <path> | services [workspace-path] | snapshot <create|list|show|diff|reproduce|image> | events [limit] [workspace-path]"
+            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | env <path> | services [workspace-path] | snapshot <create|list|show|diff|reproduce|image> | events [limit] [workspace-path] | diagnose [limit] [workspace-path]"
         )),
-        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|env <path>|services [workspace-path]|snapshot <create|list|show|diff|reproduce|image>|events [limit] [workspace-path]>".to_string()),
+        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|env <path>|services [workspace-path]|snapshot <create|list|show|diff|reproduce|image>|events [limit] [workspace-path]|diagnose [limit] [workspace-path]>".to_string()),
     };
 
     if let Err(message) = result {
@@ -347,6 +351,7 @@ fn print(body: ResponseBody) {
             print_list("services added", &diff.services_added);
             print_list("services removed", &diff.services_removed);
         }
+        ResponseBody::Diagnosis { explanation } => print_explanation(&explanation),
         ResponseBody::Events { events, stats } => {
             println!("events: received={} dropped={} buffered={}/{}", stats.received, stats.dropped, stats.buffered, stats.capacity);
             if stats.dropped > 0 {
@@ -377,6 +382,36 @@ fn print_reproduction_steps(steps: &[orbit_ipc::ReproductionStepInfo]) {
             Some(cmd) if step.exact => println!("  suggested: {} (bit-for-bit — pinned exact release)", cmd.join(" ")),
             Some(cmd) => println!("  suggested: {}", cmd.join(" ")),
             None => println!("  (no known safe command for this ecosystem yet — reproduce manually)"),
+        }
+    }
+}
+
+fn print_explanation(e: &orbit_ipc::ExplanationInfo) {
+    println!("diagnosis for workspace: {}", e.workspace.as_deref().unwrap_or("(unfiltered — every process)"));
+    println!("total events: {}", e.total_events);
+    if let (Some(start), Some(end)) = (e.window_start_ms, e.window_end_ms) {
+        println!("window: {start}ms .. {end}ms (unix epoch)");
+    }
+    if !e.by_category.is_empty() {
+        println!("by category:");
+        for (cat, count) in &e.by_category {
+            println!("  {cat:<10} {count}");
+        }
+    }
+    if !e.by_pid.is_empty() {
+        println!("by process:");
+        for p in &e.by_pid {
+            let name = p.process_name.as_deref().unwrap_or("?");
+            let cats = p.by_category.iter().map(|(c, n)| format!("{c}={n}")).collect::<Vec<_>>().join(", ");
+            println!("  pid={:<8} {:<20} {:>5} events ({cats})", p.pid, name, p.event_count);
+        }
+    }
+    if e.anomalies.is_empty() {
+        println!("anomalies: none");
+    } else {
+        println!("anomalies:");
+        for a in &e.anomalies {
+            println!("  - {a}");
         }
     }
 }
