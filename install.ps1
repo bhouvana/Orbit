@@ -18,20 +18,18 @@
 
 .PARAMETER RepoUrl
     Where to `git clone` from, if this script isn't already being run from
-    inside a real Orbit checkout. No default is hardcoded here on purpose -
-    this repository has no public remote configured yet (checked via
-    `git remote -v` before writing this script, not assumed); pass the real
-    URL once one exists, e.g.:
-        irm https://raw.githubusercontent.com/<org>/<repo>/main/install.ps1 | iex
-    becomes real the moment that URL exists. Until then, the supported path
-    is: clone or already have a checkout, then run this script from inside it.
+    inside a real Orbit checkout. Defaults to the real, now-public remote
+    (checked via `git remote -v` and a real `git push` before this default
+    was added, not assumed):
+        irm https://raw.githubusercontent.com/bhouvana/Orbit/master/install.ps1 | iex
+    Pass -RepoUrl to override (e.g. your own fork).
 
 .PARAMETER LinkOnly
     Skip building; only (re)link PATH against an already-built checkout.
 #>
 [CmdletBinding()]
 param(
-    [string]$RepoUrl = "",
+    [string]$RepoUrl = "https://github.com/bhouvana/Orbit.git",
     [switch]$LinkOnly
 )
 

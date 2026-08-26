@@ -287,8 +287,16 @@ clean on 2021 edition) and Git. Windows only — see
 
 ### One command
 
+Real, public remote, pushed from this exact checkout — the one-liner works as-is:
+
 ```powershell
-git clone <this-repo-url> Orbit
+irm https://raw.githubusercontent.com/bhouvana/Orbit/master/install.ps1 | iex
+```
+
+Or clone first if you'd rather see the script before running it:
+
+```powershell
+git clone https://github.com/bhouvana/Orbit.git
 cd Orbit
 .\install.ps1
 ```
@@ -307,15 +315,13 @@ orbit graph .              # the same workspace as a real typed node/edge graph
 
 `install.ps1 -LinkOnly` re-links `PATH` without rebuilding. The script requires `cargo`
 already installed and will tell you plainly (not silently install a toolchain) if it
-isn't. No public remote is configured for this repository yet — once one exists, the
-`git clone` step above collapses into a real `irm <raw-script-url> | iex` one-liner; see
-the script's own header comment.
+isn't.
 
 ### From source, without the installer
 
 ```powershell
 cargo build --workspace
-cargo test --workspace                # 133 tests
+cargo test --workspace                # 136 tests
 .\target\debug\orbit-core.exe          # run the server directly
 .\target\debug\orbit.exe ping          # pong from orbit-core (pid ..., v0.1.0)
 ```
