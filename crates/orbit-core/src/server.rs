@@ -644,6 +644,56 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                 (Err(e), _) | (_, Err(e)) => Response::error(format!("cannot discover services: {e}")),
             }
         }
+        // Post-roadmap (ADR-031): a real typed graph — nodes plus typed
+        // edges — assembled from exactly the same real data
+        // `WorkspaceDiscover`/`ProcessList`/`Services` already produce.
+        // No new observation mechanism; a genuine graph *shape* over data
+        // that already existed as three separately-composed responses
+        // (`init`, GEN 20). Node 0 is always the workspace root; every
+        // other node's edge traces back to it or to the process that owns
+        // it (`Service` nodes hang off their owning `Process` node, not
+        // off the root directly — the real relationship, not a flattened
+        // one).
+        RequestBody::Graph { path } => match orbit_workspace::discover(Path::new(&path)) {
+            Ok(wgraph) => {
+                let root = wgraph.root.display().to_string();
+                let mut nodes: Vec<orbit_ipc::GraphNode> = vec![orbit_ipc::GraphNode::Workspace { root: root.clone() }];
+                let mut edges: Vec<orbit_ipc::GraphEdge> = Vec::new();
+
+                for c in &wgraph.components {
+                    let idx = nodes.len();
+                    nodes.push(orbit_ipc::GraphNode::Component { kind: c.kind.as_str().to_string(), evidence: c.evidence.display().to_string(), detail: c.detail.clone() });
+                    edges.push(orbit_ipc::GraphEdge { from: 0, to: idx, kind: "has_component".to_string() });
+                }
+
+                // Best-effort, same as `Services`: a process/connection
+                // snapshot failure degrades to "no process/service nodes"
+                // rather than failing the whole graph.
+                if let Ok(pgraph) = orbit_process::snapshot() {
+                    let procs = pgraph.for_workspace(Path::new(&path));
+                    let connections = orbit_process::snapshot_connections().unwrap_or_default();
+                    let mut process_node_idx: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+                    for p in &procs {
+                        let idx = nodes.len();
+                        nodes.push(orbit_ipc::GraphNode::Process { pid: p.pid, name: p.name.clone() });
+                        edges.push(orbit_ipc::GraphEdge { from: 0, to: idx, kind: "has_process".to_string() });
+                        process_node_idx.insert(p.pid, idx);
+                    }
+                    for c in connections.iter().filter(|c| c.state == Some(orbit_process::TcpState::Listen)) {
+                        if let Some(&proc_idx) = process_node_idx.get(&c.pid) {
+                            let svc_idx = nodes.len();
+                            let name = procs.iter().find(|p| p.pid == c.pid).map(|p| p.name.clone()).unwrap_or_default();
+                            nodes.push(orbit_ipc::GraphNode::Service { pid: c.pid, process_name: name, protocol: c.protocol.as_str().to_string(), local_port: c.local_port });
+                            edges.push(orbit_ipc::GraphEdge { from: proc_idx, to: svc_idx, kind: "listens_on".to_string() });
+                        }
+                    }
+                }
+
+                bus.emit("workspace.graph", None, Some(root.clone()), Some(format!("{} node(s) {} edge(s)", nodes.len(), edges.len())));
+                Response::new(ResponseBody::Graph { graph: orbit_ipc::WorkspaceGraphInfo { root, nodes, edges } })
+            }
+            Err(e) => Response::error(format!("cannot discover workspace at '{path}': {e}")),
+        },
         RequestBody::SnapshotCreate { path } => match orbit_snapshot::create(Path::new(&path)) {
             Ok(snapshot) => {
                 let canonical = Path::new(&path).canonicalize().unwrap_or_else(|_| PathBuf::from(&path));

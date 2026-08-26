@@ -114,6 +114,54 @@ pub enum RequestBody {
     /// `orbit_diagnostics::Explanation` over whatever events were
     /// attributed to it.
     BuildReport { root_pid: u32 },
+    /// Post-roadmap (ADR-031): a real typed graph (nodes + typed edges),
+    /// not the flat, query-time-joined composition `init` already does.
+    /// Directive §6 names a typed, queryable Workspace Graph as the
+    /// central abstraction; this is the first genuine instance of that
+    /// shape in the wire protocol — assembled from the exact same real
+    /// data `WorkspaceDiscover`/`ProcessList`/`Services` already produce,
+    /// not a new observation mechanism.
+    Graph { path: String },
+}
+
+/// A real, typed graph node (post-roadmap, ADR-031). One variant per real
+/// entity kind Orbit already observes — no "generic node with a string
+/// type field," because the whole point of a typed graph is that a
+/// consumer can `match` on what kind of thing it's actually looking at.
+/// `id` is a stable index into `WorkspaceGraphInfo.nodes` — `GraphEdge`
+/// refers to nodes by that index rather than duplicating identity.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub enum GraphNode {
+    /// The workspace root itself — always node 0, the one node every other
+    /// node's edges ultimately trace back to.
+    Workspace { root: String },
+    Component { kind: String, evidence: String, detail: Option<String> },
+    Process { pid: u32, name: String },
+    Service { pid: u32, process_name: String, protocol: String, local_port: u16 },
+}
+
+/// A real, typed edge — `kind` is a fixed, small vocabulary
+/// (`"has_component"`, `"has_process"`, `"listens_on"`), not a free-form
+/// string, even though it's carried as one on the wire (same "one string
+/// field beats mirroring an enum" reasoning `ComponentInfo::kind` already
+/// uses) — real edges Orbit can actually derive from data it has, not a
+/// speculative general-purpose relationship type.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct GraphEdge {
+    pub from: usize,
+    pub to: usize,
+    pub kind: String,
+}
+
+/// The real graph itself (post-roadmap, ADR-031) — nodes plus typed edges,
+/// not a flat list. Assembled from the same real `WorkspaceDiscover`/
+/// `ProcessList`/`Services` data `init` already composes; this is a
+/// genuine graph *shape* over that same data, not a new observation.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct WorkspaceGraphInfo {
+    pub root: String,
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
 }
 
 /// Wire form of `orbit_workspace::Component`. `orbit-ipc` intentionally does
@@ -413,6 +461,7 @@ pub enum ResponseBody {
         #[serde(default)]
         timeline: Vec<EventInfo>,
     },
+    Graph { graph: WorkspaceGraphInfo },
     /// The request was well-formed but couldn't be satisfied, or was
     /// malformed/unsupported-version. Never a crash, always this instead.
     Error { message: String },
