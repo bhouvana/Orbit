@@ -4,9 +4,9 @@ A system-level developer workspace platform for Windows.
 
 Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
 
-## Status: GEN 17 — Security Hardening
+## Status: GEN 18 — Large-Scale Workspace Graph
 
-GEN 0 (research, no code) through GEN 16 (failure and recovery) are complete. GEN 17 found and fixed a real gap: Core's named pipe had been running with Windows's real default security descriptor the whole time, which grants read access to Everyone and anonymous — not the "current user only" scope GEN 1 always intended. Fixed with an explicit SDDL ACL via the Windows-native pipe API. Also added a real message-size bound and an IPC fuzz pass. See [ADR-020](docs/adr/020-security-hardening.md).
+GEN 0 (research, no code) through GEN 17 (security hardening) are complete. GEN 18 stress-tested Orbit's real mechanisms at real scale (5,000-file directories, 500 bound listeners, 300 saved snapshots, 200 actively-churning processes) via GEN 14's benchmark harness. Three scaled cleanly; the fourth — process snapshotting under real process churn — showed a real, unexplained tail-latency blowup, documented honestly as unfixed follow-up rather than papered over. See [ADR-021](docs/adr/021-large-scale-workspace-graph.md) and [docs/research/gen18-large-scale.md](docs/research/gen18-large-scale.md).
 
 ```
 cargo build --workspace
@@ -37,7 +37,7 @@ cargo test --workspace
 ./target/debug/orbit.exe build <cwd> -- <command> [args...]  # launch and observe a real build command
 ```
 
-Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare/history, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection), `bench/orbit-bench` (real repeated-trial benchmark harness). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-020](docs/adr/020-security-hardening.md) for what was actually built and why.
+Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare/history, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection), `bench/orbit-bench` (real repeated-trial benchmark harness). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-021](docs/adr/021-large-scale-workspace-graph.md) for what was actually built and why.
 
 ### GEN 0 — Research and Windows Lab
 
