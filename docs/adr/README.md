@@ -33,5 +33,6 @@ Format: [`000-template.md`](000-template.md). An ADR is written **after** the de
 | 027 | [`process kill` / `services stop`](027-process-kill.md) | post-roadmap | accepted |
 | 028 | [Network bandwidth](028-network-bandwidth.md) | post-roadmap | accepted |
 | 029 | [`orbit trace` (real first slice)](029-trace-timeline.md) | post-roadmap | accepted |
+| 030 | [Connection-flood bounding + GEN 18 churn-vs-count follow-up](030-connection-flood-and-churn-followup.md) | post-roadmap | accepted |
 
 This table grows as generations reveal decisions GEN 0 couldn't anticipate — it's a living backlog, not a fixed spec.
