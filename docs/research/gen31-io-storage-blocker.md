@@ -60,6 +60,37 @@ considered and rejected: it doesn't reduce ETW-level volume at all, so it inheri
 option (1)'s exact overhead and eviction problem while adding no benefit over widening
 the keyword outright.
 
+## Addendum — checked whether a raw `windows-rs` bypass would fix it. It wouldn't.
+
+User asked to attempt bypassing `ferrisetw`'s broken `EventFilter::ByPids` with a
+hand-written `EnableTraceEx2` call. Checked Microsoft's own
+`EVENT_FILTER_DESCRIPTOR` reference (learn.microsoft.com, fetched directly, not
+assumed) before writing any unsafe code, since the upstream issue itself flagged real
+uncertainty about the root cause. It resolves the uncertainty, and closes this branch
+too:
+
+> "The PIDs based filter-blob is only valid for a kernel mode logger session because
+> the private logger session runs inside a user-mode process... This is used with
+> `EVENT_TRACE_PROPERTIES_V2` for system wide private loggers."
+
+PID filtering is not a flag on the ordinary real-time ETW session `StartTraceW` +
+`EnableTraceEx2` construct — the exact session type `ferrisetw`'s `UserTrace`/
+`KernelTrace`, and therefore Orbit's whole process/file/network trace architecture,
+already builds. It requires starting the session itself differently, via
+`EVENT_TRACE_PROPERTIES_V2`'s system-wide private-logger mode — a distinct,
+sparsely-documented ETW session-construction path with no equivalent anywhere in this
+codebase today. `MAX_EVENT_FILTER_PID_COUNT` is also a real, hard **8**, not a
+generous cap even if the session type were switched.
+
+**Conclusion: this is not a library bug a bypass can route around — it's an OS
+session-architecture mismatch.** A raw `windows-rs` implementation would need to
+replace the session-construction layer itself, an undertaking closer in size to GEN
+5/6/7's original ETW integration work than to a bugfix, against an API surface with
+thin public documentation and no working example anywhere in this project's research
+to build from. Not attempted — the honest call, given this evidence, is the same one
+made before checking: `io`/`storage` byte-level telemetry stays unbuilt, now for a
+more precisely located reason than before.
+
 ## What this still does not claim
 
 Not a permanent verdict — if `n4r1b/ferrisetw#51` is fixed upstream, or the trace is

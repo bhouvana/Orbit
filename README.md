@@ -387,7 +387,12 @@ Per `CLAUDE.md` §41's Honesty Rule, restated directly rather than left implicit
   ETW trace down from GEN 6's already-measured system-wide noise problem,
   `ferrisetw::EventFilter::ByPids`, carries the crate's own source comment admitting
   it "does not seem to work" even for the trace kind Orbit uses, against an open,
-  unresolved upstream issue (`n4r1b/ferrisetw#51`) — see
+  unresolved upstream issue (`n4r1b/ferrisetw#51`). Checked whether a raw
+  `windows-rs` bypass could route around it: Microsoft's own docs confirm PID
+  filtering needs a distinct `EVENT_TRACE_PROPERTIES_V2` "system wide private
+  logger" session — not the ordinary real-time session Orbit's whole trace
+  architecture already uses — so a bypass wouldn't dodge the wall, it would hit
+  the same one from a different angle. See
   [`docs/research/gen31-io-storage-blocker.md`](docs/research/gen31-io-storage-blocker.md).
 
 None of these are hidden elsewhere in this repo — every one has its own ADR section
