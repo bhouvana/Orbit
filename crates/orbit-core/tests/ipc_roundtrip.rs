@@ -501,6 +501,7 @@ fn snapshot_reproduce_plan_offers_a_real_rustup_command_over_ipc() {
             assert_eq!(rust.snapshot_version.as_deref(), Some("rustc 1.0.0 (definitely-not-installed)"));
             let cmd = rust.command.as_ref().expect("rustup is really on this machine's PATH");
             assert_eq!(cmd, &vec!["rustup".to_string(), "install".to_string(), "1.0.0".to_string()]);
+            assert!(rust.exact, "a full x.y.z version via rustup is a real bit-for-bit guarantee, over real IPC too");
         }
         other => panic!("expected SnapshotReproducePlan, got {other:?}"),
     }

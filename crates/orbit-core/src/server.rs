@@ -457,6 +457,7 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                                     snapshot_version: s.snapshot_version,
                                     current_version: s.current_version,
                                     command: s.command.map(|(program, args)| std::iter::once(program).chain(args).collect()),
+                                    exact: s.exact,
                                 })
                                 .collect(),
                         })

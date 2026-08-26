@@ -217,6 +217,13 @@ pub struct ReproductionStepInfo {
     pub snapshot_version: Option<String>,
     pub current_version: Option<String>,
     pub command: Option<Vec<String>>,
+    /// True only when `command` pins a full `major.minor.patch` version via
+    /// a manager (currently: `rustup`) that distributes byte-identical
+    /// signed release artifacts per version — a real, evidenced bit-for-bit
+    /// guarantee for that one binary, not the whole environment. See
+    /// `orbit_snapshot::ReproductionStep::exact` and
+    /// `docs/adr/010-environment-reproduction.md`.
+    pub exact: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

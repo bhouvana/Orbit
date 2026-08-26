@@ -285,6 +285,7 @@ fn print_reproduction_steps(steps: &[orbit_ipc::ReproductionStepInfo]) {
     for step in steps {
         println!("{}: snapshot had {}, you have {}", step.kind, step.snapshot_version.as_deref().unwrap_or("-"), step.current_version.as_deref().unwrap_or("-"));
         match &step.command {
+            Some(cmd) if step.exact => println!("  suggested: {} (bit-for-bit — pinned exact release)", cmd.join(" ")),
             Some(cmd) => println!("  suggested: {}", cmd.join(" ")),
             None => println!("  (no known safe command for this ecosystem yet — reproduce manually)"),
         }

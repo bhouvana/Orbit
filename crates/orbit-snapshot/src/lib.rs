@@ -248,6 +248,19 @@ pub struct ReproductionStep {
     /// never through a shell, so there is no injection surface even though
     /// a version string ends up in an argv slot.
     pub command: Option<(String, Vec<String>)>,
+    /// **True only when `command` is both present *and* pinned to a full
+    /// `major.minor.patch` version.** This is the actual bit-for-bit claim
+    /// (directive §41 requires evidence, not assertion, before making it):
+    /// `rustup install 1.75.0` always installs the exact same signed
+    /// release artifact — verified for real on this dev machine (see
+    /// `docs/adr/010-environment-reproduction.md`'s GEN 11 update). A
+    /// version string with fewer than three numeric segments (e.g. a
+    /// malformed `"1.96"` with no patch) would resolve to "latest patch
+    /// of that minor," which drifts over time as new patches release —
+    /// not a stable, permanent guarantee, so `exact` is `false` for that
+    /// case even though a `command` still exists. Meaningless (always
+    /// `false`) when `command` is `None`.
+    pub exact: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -273,8 +286,9 @@ pub fn reproduction_plan(snapshot: &Snapshot, root: &Path) -> io::Result<Reprodu
         .filter_map(|c| {
             let current_version = live.iter().find(|l| l.kind.as_str() == c.kind).and_then(|l| l.actual.clone());
             (c.actual_version != current_version).then(|| {
-                let command = reproduction_command(&c.kind, c.actual_version.as_deref());
-                ReproductionStep { kind: c.kind.clone(), snapshot_version: c.actual_version.clone(), current_version, command }
+                let (command, exact) = reproduction_command(&c.kind, c.actual_version.as_deref())
+                    .map_or((None, false), |(program, args, exact)| (Some((program, args)), exact));
+                ReproductionStep { kind: c.kind.clone(), snapshot_version: c.actual_version.clone(), current_version, command, exact }
             })
         })
         .collect();
@@ -292,13 +306,27 @@ pub fn reproduction_plan(snapshot: &Snapshot, root: &Path) -> io::Result<Reprodu
 /// (Node/Python/Go/Java/.NET) has no manager this environment can confirm
 /// (`nvm`/`fnm`/`pyenv-win`/...), so none is guessed at — `None` here, the
 /// gap still shows in `ReproductionStep`, just without an executable
-/// command (see `docs/adr/010-environment-reproduction.md`).
-fn reproduction_command(kind: &str, target_version: Option<&str>) -> Option<(String, Vec<String>)> {
+/// command (see `docs/adr/010-environment-reproduction.md`). The returned
+/// `bool` is `ReproductionStep::exact` — see its doc comment.
+fn reproduction_command(kind: &str, target_version: Option<&str>) -> Option<(String, Vec<String>, bool)> {
     if kind != "rust" {
         return None;
     }
     let version = full_version_key(target_version?)?;
-    is_on_path("rustup").then(|| ("rustup".to_string(), vec!["install".to_string(), version]))
+    if !is_on_path("rustup") {
+        return None;
+    }
+    let exact = is_exact_version(&version);
+    Some(("rustup".to_string(), vec!["install".to_string(), version], exact))
+}
+
+/// `true` only for a well-formed `major.minor.patch` (all-digit segments,
+/// exactly three of them) — the precision `rustup install` needs to pin to
+/// one immutable, permanently-archived release rather than "whatever the
+/// latest patch of this minor happens to be today."
+fn is_exact_version(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('.').collect();
+    parts.len() == 3 && parts.iter().all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// A real, cheap, non-mutating presence probe — the program's own
@@ -445,9 +473,18 @@ mod tests {
 
     #[test]
     fn reproduction_command_offers_rustup_install_for_a_real_version_mismatch() {
-        let (program, args) = reproduction_command("rust", Some("rustc 1.75.0 (f6e511eec 2024-10-15)")).expect("rustup is really on this machine's PATH");
+        let (program, args, exact) = reproduction_command("rust", Some("rustc 1.75.0 (f6e511eec 2024-10-15)")).expect("rustup is really on this machine's PATH");
         assert_eq!(program, "rustup");
         assert_eq!(args, vec!["install".to_string(), "1.75.0".to_string()]);
+        assert!(exact, "a full major.minor.patch version pinned via rustup is a real bit-for-bit guarantee");
+    }
+
+    #[test]
+    fn is_exact_version_requires_all_three_segments() {
+        assert!(is_exact_version("1.75.0"));
+        assert!(!is_exact_version("1.75"), "no patch segment means rustup would resolve to whatever the latest patch is today, not a pinned release");
+        assert!(!is_exact_version("1.75.0-beta"));
+        assert!(!is_exact_version(""));
     }
 
     #[test]
@@ -485,5 +522,6 @@ mod tests {
         let (program, args) = step.command.as_ref().expect("rustup is really on this machine's PATH");
         assert_eq!(program, "rustup");
         assert_eq!(args, &vec!["install".to_string(), "1.0.0".to_string()]);
+        assert!(step.exact, "a full x.y.z version via rustup is a real bit-for-bit guarantee");
     }
 }
