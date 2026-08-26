@@ -402,6 +402,47 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                 (Err(e), _) | (_, Err(e)) => Response::error(format!("cannot discover services: {e}")),
             }
         }
+        RequestBody::SnapshotCreate { path } => match orbit_snapshot::create(Path::new(&path)) {
+            Ok(snapshot) => {
+                let canonical = Path::new(&path).canonicalize().unwrap_or_else(|_| PathBuf::from(&path));
+                let dir = orbit_snapshot::default_storage_dir(&canonical);
+                match orbit_snapshot::save(&snapshot, &dir) {
+                    Ok(file) => {
+                        bus.emit("snapshot.create", None, Some(snapshot.workspace_root.clone()), Some(format!("id={}", snapshot.id)));
+                        Response::new(ResponseBody::SnapshotCreated { path: file.display().to_string(), snapshot: to_snapshot_info(snapshot) })
+                    }
+                    Err(e) => Response::error(format!("cannot save snapshot: {e}")),
+                }
+            }
+            Err(e) => Response::error(format!("cannot create snapshot for '{path}': {e}")),
+        },
+        RequestBody::SnapshotList { path } => match Path::new(&path).canonicalize() {
+            Ok(canonical) => match orbit_snapshot::list_for_workspace(&orbit_snapshot::default_storage_dir(&canonical)) {
+                Ok(ids) => Response::new(ResponseBody::SnapshotList { ids }),
+                Err(e) => Response::error(format!("cannot list snapshots: {e}")),
+            },
+            Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
+        },
+        RequestBody::SnapshotShow { path, id } => match Path::new(&path).canonicalize() {
+            Ok(canonical) => match orbit_snapshot::load(&orbit_snapshot::default_storage_dir(&canonical), &id) {
+                Ok(snapshot) => Response::new(ResponseBody::SnapshotShown { snapshot: to_snapshot_info(snapshot) }),
+                Err(e) => Response::error(format!("cannot load snapshot '{id}': {e}")),
+            },
+            Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
+        },
+        RequestBody::SnapshotDiff { path, id_a, id_b } => match Path::new(&path).canonicalize() {
+            Ok(canonical) => {
+                let dir = orbit_snapshot::default_storage_dir(&canonical);
+                match (orbit_snapshot::load(&dir, &id_a), orbit_snapshot::load(&dir, &id_b)) {
+                    (Ok(a), Ok(b)) => {
+                        bus.emit("snapshot.diff", None, Some(canonical.display().to_string()), Some(format!("{id_a}..{id_b}")));
+                        Response::new(ResponseBody::SnapshotDiffed { diff: to_diff_info(orbit_snapshot::diff(&a, &b)) })
+                    }
+                    (Err(e), _) | (_, Err(e)) => Response::error(format!("cannot load snapshots to diff: {e}")),
+                }
+            }
+            Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
+        },
         RequestBody::Events { limit, workspace } => {
             // GEN 8 correlation (ADR-013), extended: same pid-set cross-
             // reference `ProcessList`/`NetConnections` use for currently-
@@ -454,6 +495,36 @@ fn to_event_info(e: orbit_events::Event, matched_workspace: Option<&str>) -> orb
     let timestamp_ms = e.timestamp.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let workspace = e.workspace.or_else(|| matched_workspace.map(str::to_string));
     orbit_ipc::EventInfo { id: e.id, timestamp_ms, operation: e.operation, pid: e.pid, workspace, detail: e.detail }
+}
+
+fn to_snapshot_info(s: orbit_snapshot::Snapshot) -> orbit_ipc::SnapshotInfo {
+    orbit_ipc::SnapshotInfo {
+        id: s.id,
+        taken_at_unix: s.taken_at_unix,
+        workspace_root: s.workspace_root,
+        git_branch: s.git_branch,
+        git_commit: s.git_commit,
+        components: s
+            .components
+            .into_iter()
+            .map(|c| orbit_ipc::ComponentSnapshotInfo { kind: c.kind, declared_version: c.declared_version, actual_version: c.actual_version, package_manager: c.package_manager })
+            .collect(),
+        processes: s.processes.into_iter().map(|p| orbit_ipc::ProcessSnapshotInfo { pid: p.pid, name: p.name, image_path: p.image_path }).collect(),
+        services: s.services.into_iter().map(|sv| orbit_ipc::ServiceSnapshotInfo { process_name: sv.process_name, protocol: sv.protocol, local_port: sv.local_port }).collect(),
+    }
+}
+
+fn to_diff_info(d: orbit_snapshot::SnapshotDiff) -> orbit_ipc::SnapshotDiffInfo {
+    orbit_ipc::SnapshotDiffInfo {
+        git_branch: d.git_branch,
+        git_commit: d.git_commit,
+        components_added: d.components_added,
+        components_removed: d.components_removed,
+        processes_added: d.processes_added,
+        processes_removed: d.processes_removed,
+        services_added: d.services_added,
+        services_removed: d.services_removed,
+    }
 }
 
 #[cfg(test)]
