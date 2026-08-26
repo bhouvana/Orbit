@@ -4,9 +4,9 @@ A system-level developer workspace platform for Windows.
 
 Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
 
-## Status: GEN 9 — Environment Engine
+## Status: GEN 10 — Workspace Snapshots
 
-GEN 0 (research, no code) through GEN 8 (workspace event correlation) are complete. GEN 9 adds toolchain/package-manager detection and declared-vs-actual version status (`orbit env`), plus service/port discovery (`orbit services`) — both built entirely from data GEN 2/3/7 already produce, no new mechanism (see [ADR-014](docs/adr/014-environment-engine.md)).
+GEN 0 (research, no code) through GEN 9 (environment engine) are complete. GEN 10 adds workspace snapshots — this project's first on-disk persistence — via a new `orbit-snapshot` crate: `orbit snapshot create <path>` captures workspace root, Git branch/commit, toolchain status, and this workspace's own processes/listening services into one JSON file; `list`/`show`/`diff` round it back out (see [ADR-009](docs/adr/009-snapshot-model.md)).
 
 ```
 cargo build --workspace
@@ -22,11 +22,15 @@ cargo test --workspace
 ./target/debug/orbit.exe net <path>  # connections owned by processes whose executable lives under <path>
 ./target/debug/orbit.exe env <path>       # declared vs. actual toolchain version, package manager
 ./target/debug/orbit.exe services [path]  # this workspace's processes and the ports they're listening on
+./target/debug/orbit.exe snapshot create <path>          # capture and persist a point-in-time snapshot
+./target/debug/orbit.exe snapshot list <path>            # every snapshot id saved for <path>
+./target/debug/orbit.exe snapshot show <path> <id>       # read one back
+./target/debug/orbit.exe snapshot diff <path> <id1> <id2> # what changed between two snapshots
 ./target/debug/orbit.exe events               # what Core has done recently — live etw.process_*/etw.file_*/etw.net_* events if elevated
 ./target/debug/orbit.exe events 50 <path>     # only events whose pid belongs to a process under <path>
 ```
 
-Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-014](docs/adr/014-environment-engine.md) for what was actually built and why.
+Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare, on-disk persistence). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-014](docs/adr/014-environment-engine.md) (plus [ADR-009](docs/adr/009-snapshot-model.md)) for what was actually built and why.
 
 ### GEN 0 — Research and Windows Lab
 

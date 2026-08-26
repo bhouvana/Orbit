@@ -6,7 +6,7 @@ Status: **draft, pre-implementation.** This models the architecture described in
 
 1. **The developer's machine** — availability and integrity. Orbit runs continuously, close to the OS; a bug here has a bigger blast radius than a typical app crash.
 2. **Observed data** — filesystem paths, process command lines, environment variables, network endpoints. This routinely includes secrets (API keys in env vars, tokens in URLs, paths that leak project/company names).
-3. **Workspace snapshots** — if they capture environment variables or config, they capture whatever secrets those contain.
+3. **Workspace snapshots** — if they capture environment variables or config, they capture whatever secrets those contain. **GEN 10 update:** this is now real — `orbit-snapshot` persists to `%LOCALAPPDATA%\Orbit\snapshots\`, this project's first on-disk data beyond `Config`. Environment variable *values*, file contents, and command lines are deliberately not captured (ADR-009) — what *is* captured (paths, process names, listening ports) is the same class already exposed unredacted at query time by `orbit ps`/`orbit net`/`orbit env`, now retained on disk under the same per-user ACLs as the rest of `%LOCALAPPDATA%\Orbit\` rather than transient.
 4. **The privileged channel** (once a kernel component or elevated service exists) — anything that can read raw kernel-level telemetry or influence a kernel driver's behavior.
 
 ## Trust boundaries (current architecture)
