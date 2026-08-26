@@ -14,6 +14,7 @@ use std::io::BufReader;
 const USAGE: &str = "usage: orbit [--json] <command> [args...]\n\n\
 commands:\n  \
   init <path>          understand a workspace: discover + environment + services in one view\n  \
+  graph <path> [--dot]   a real typed graph (nodes + edges), not just a flat composition -- --dot emits Graphviz DOT\n  \
   validate <path>       pass/fail check of declared vs. actual toolchain versions (exit 1 on mismatch)\n  \
   ping\n  \
   status\n  \
@@ -157,6 +158,13 @@ fn main() {
         Some("init") => match args.next() {
             Some(path) => init(path),
             None => Err("usage: orbit init <path>".to_string()),
+        },
+        Some("graph") => match args.next() {
+            Some(path) => {
+                let dot = args.next().as_deref() == Some("--dot");
+                graph(path, dot, json)
+            }
+            None => Err("usage: orbit graph <path> [--dot]".to_string()),
         },
         Some("validate") => match args.next() {
             Some(path) => validate(path),
@@ -567,6 +575,82 @@ fn init(path: String) -> Result<(), String> {
 
     println!("\nnext: 'orbit validate {path}' to check the environment, 'orbit snapshot create {path}' to capture this state.");
     Ok(())
+}
+
+/// `orbit graph <path> [--dot]` (post-roadmap, ADR-031): a real typed
+/// node+edge `WorkspaceGraphInfo` from Core — directive §6's Workspace
+/// Graph, previously only a flat composition of separate requests (`init`
+/// above). No new observation mechanism: Core assembles it from
+/// `orbit_workspace::discover`, `orbit_process::snapshot`/`for_workspace`,
+/// and `orbit_process::snapshot_connections`, all of which already exist.
+fn graph(path: String, dot: bool, json: bool) -> Result<(), String> {
+    if dot {
+        match request(RequestBody::Graph { path })? {
+            ResponseBody::Graph { graph } => {
+                print_graph_dot(&graph);
+                Ok(())
+            }
+            ResponseBody::Error { message } => Err(message),
+            other => {
+                print(other);
+                Ok(())
+            }
+        }
+    } else {
+        send(RequestBody::Graph { path }, json)
+    }
+}
+
+fn print_graph(g: &orbit_ipc::WorkspaceGraphInfo) {
+    println!("workspace root: {}", g.root);
+    if g.nodes.len() <= 1 {
+        println!("  (no components, processes, or listening services found)");
+        return;
+    }
+    for edge in &g.edges {
+        if edge.from != 0 {
+            continue;
+        }
+        print_graph_node(g, edge.to, edge, 1);
+    }
+}
+
+fn print_graph_node(g: &orbit_ipc::WorkspaceGraphInfo, idx: usize, via: &orbit_ipc::GraphEdge, depth: usize) {
+    let indent = "  ".repeat(depth);
+    let label = match &g.nodes[idx] {
+        orbit_ipc::GraphNode::Workspace { root } => format!("workspace {root}"),
+        orbit_ipc::GraphNode::Component { kind, evidence, detail } => match detail {
+            Some(d) => format!("{kind} ({evidence}, {d})"),
+            None => format!("{kind} ({evidence})"),
+        },
+        orbit_ipc::GraphNode::Process { pid, name } => format!("process {name} (pid {pid})"),
+        orbit_ipc::GraphNode::Service { pid, process_name, protocol, local_port } => {
+            format!("{protocol} :{local_port} (pid {pid}, {process_name})")
+        }
+    };
+    println!("{indent}[{}] {label}", via.kind);
+    for edge in &g.edges {
+        if edge.from == idx {
+            print_graph_node(g, edge.to, edge, depth + 1);
+        }
+    }
+}
+
+fn print_graph_dot(g: &orbit_ipc::WorkspaceGraphInfo) {
+    println!("digraph orbit_workspace {{");
+    for (i, node) in g.nodes.iter().enumerate() {
+        let (label, shape) = match node {
+            orbit_ipc::GraphNode::Workspace { root } => (root.clone(), "box"),
+            orbit_ipc::GraphNode::Component { kind, evidence, .. } => (format!("{kind}\\n{evidence}"), "ellipse"),
+            orbit_ipc::GraphNode::Process { pid, name } => (format!("{name}\\npid {pid}"), "diamond"),
+            orbit_ipc::GraphNode::Service { protocol, local_port, .. } => (format!("{protocol} :{local_port}"), "hexagon"),
+        };
+        println!("  n{i} [label=\"{}\", shape={shape}];", label.replace('"', "'"));
+    }
+    for edge in &g.edges {
+        println!("  n{} -> n{} [label=\"{}\"];", edge.from, edge.to, edge.kind);
+    }
+    println!("}}");
 }
 
 /// `orbit validate <path>` (GEN 20): the same `Environment` request `orbit
@@ -1086,6 +1170,7 @@ fn print(body: ResponseBody) {
                 println!("  [{:>5}] {:<24} pid={:<8} ws={:<20} {}", e.id, e.operation, pid, ws, detail);
             }
         }
+        ResponseBody::Graph { graph } => print_graph(&graph),
         ResponseBody::Error { message } => {
             eprintln!("orbit-core error: {message}");
             std::process::exit(1);
