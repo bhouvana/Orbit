@@ -13,6 +13,8 @@ use std::io::BufReader;
 /// error message a bad invocation happened to produce.
 const USAGE: &str = "usage: orbit [--json] <command> [args...]\n\n\
 commands:\n  \
+  init <path>          understand a workspace: discover + environment + services in one view\n  \
+  validate <path>       pass/fail check of declared vs. actual toolchain versions (exit 1 on mismatch)\n  \
   ping\n  \
   status\n  \
   workspace <path>\n  \
@@ -21,6 +23,7 @@ commands:\n  \
   net [workspace-path]\n  \
   env <path>\n  \
   services [workspace-path]\n  \
+  services launch <cwd> -- <command> [args...]   launch and observe a service (same tracking as 'build')\n  \
   snapshot <create|list|show|diff|history|reproduce|image> ...\n  \
   events [limit] [workspace-path]\n  \
   diagnose [limit] [workspace-path]\n  \
@@ -62,7 +65,36 @@ fn main() {
             Some(path) => send(RequestBody::Environment { path }, json),
             None => Err("usage: orbit env <path>".to_string()),
         },
-        Some("services") => send(RequestBody::Services { workspace: args.next() }, json),
+        Some("services") => match args.next() {
+            // GEN 20 (capstone): "launch services" is real, but it isn't a
+            // new mechanism — spawning a command and tracking its live
+            // process tree is exactly what GEN 13's `build` already does
+            // (ADR-016), and this project doesn't guess at *which* command
+            // starts a workspace's services any more than it guesses at
+            // its build command (same reasoning, ADR-010's Docker-image
+            // precedent). `launch` is `build` under the name this
+            // workflow step actually uses.
+            Some(sub) if sub == "launch" => {
+                let cwd = args.next();
+                let mut command_args: Vec<String> = args.collect();
+                if command_args.first().map(String::as_str) == Some("--") {
+                    command_args.remove(0);
+                }
+                match cwd {
+                    Some(cwd) if !command_args.is_empty() => build(cwd, command_args),
+                    _ => Err("usage: orbit services launch <cwd> -- <command> [args...]".to_string()),
+                }
+            }
+            workspace => send(RequestBody::Services { workspace }, json),
+        },
+        Some("init") => match args.next() {
+            Some(path) => init(path),
+            None => Err("usage: orbit init <path>".to_string()),
+        },
+        Some("validate") => match args.next() {
+            Some(path) => validate(path),
+            None => Err("usage: orbit validate <path>".to_string()),
+        },
         Some("snapshot") => match args.next().as_deref() {
             Some("create") => match args.next() {
                 Some(path) => send(RequestBody::SnapshotCreate { path }, json),
@@ -339,6 +371,83 @@ fn build(cwd: String, command_args: Vec<String>) -> Result<(), String> {
         ResponseBody::Error { message } => eprintln!("orbit-core error: {message}"),
         other => return Err(format!("unexpected response: {other:?}")),
     }
+    Ok(())
+}
+
+/// `orbit init <path>` (GEN 20, the capstone): "understand" a workspace in
+/// one view — real composition of three requests every one of which
+/// already existed (`WorkspaceDiscover` GEN 2, `Environment` GEN 9,
+/// `Services` GEN 9), not a new mechanism. Three real IPC round trips
+/// (~200µs each, GEN 14/17) rather than one new combined Core-side
+/// request: the added Core-side surface a combined request would need
+/// isn't worth ~0.5ms saved (ponytail: reuse over rebuild). Each section
+/// reuses `print`'s existing formatting verbatim — no output logic
+/// duplicated here.
+fn init(path: String) -> Result<(), String> {
+    println!("=== {path} ===");
+
+    println!("\n-- workspace --");
+    match request(RequestBody::WorkspaceDiscover { path: path.clone() })? {
+        ResponseBody::Error { message } => eprintln!("  error: {message}"),
+        body => print(body),
+    }
+
+    println!("\n-- environment --");
+    match request(RequestBody::Environment { path: path.clone() })? {
+        ResponseBody::Error { message } => eprintln!("  error: {message}"),
+        body => print(body),
+    }
+
+    println!("\n-- services --");
+    match request(RequestBody::Services { workspace: Some(path.clone()) })? {
+        ResponseBody::Error { message } => eprintln!("  error: {message}"),
+        body => print(body),
+    }
+
+    println!("\nnext: 'orbit validate {path}' to check the environment, 'orbit snapshot create {path}' to capture this state.");
+    Ok(())
+}
+
+/// `orbit validate <path>` (GEN 20): the same `Environment` request `orbit
+/// env`/`orbit init` already use, interpreted as a real pass/fail instead
+/// of a status listing — no new Core-side logic, this is purely a CLI-side
+/// reading of `ToolchainStatusInfo.matches`. Real, scriptable exit code:
+/// 0 only when every component with a declared version constraint actually
+/// matches what's on `PATH`; 1 on any real mismatch or a declared
+/// constraint whose toolchain isn't installed at all. A component with no
+/// declared constraint is not a failure — nothing to validate against.
+fn validate(path: String) -> Result<(), String> {
+    let statuses = match request(RequestBody::Environment { path: path.clone() })? {
+        ResponseBody::Environment { statuses, .. } => statuses,
+        ResponseBody::Error { message } => {
+            eprintln!("orbit-core error: {message}");
+            std::process::exit(1);
+        }
+        other => return Err(format!("unexpected response: {other:?}")),
+    };
+
+    let mut failed = false;
+    for s in &statuses {
+        let verdict = match (s.declared.as_deref(), s.matches) {
+            (None, _) => "skip   (no declared version constraint)".to_string(),
+            (Some(_), Some(true)) => "ok".to_string(),
+            (Some(d), Some(false)) => {
+                failed = true;
+                format!("FAIL   declared {d}, actual {}", s.actual.as_deref().unwrap_or("?"))
+            }
+            (Some(d), None) => {
+                failed = true;
+                format!("FAIL   declared {d}, not found on PATH")
+            }
+        };
+        println!("  {:<8} {verdict}", s.kind);
+    }
+
+    if failed {
+        println!("\nvalidation FAILED for {path}");
+        std::process::exit(1);
+    }
+    println!("\nvalidation OK for {path} — {} component(s) checked", statuses.len());
     Ok(())
 }
 
