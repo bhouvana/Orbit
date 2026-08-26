@@ -4,9 +4,9 @@ A system-level developer workspace platform for Windows.
 
 Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
 
-## Status: GEN 14 — Performance Lab
+## Status: GEN 15 — Workspace Time Travel
 
-GEN 0 (research, no code) through GEN 13 (build intelligence) are complete. GEN 14 adds `bench/orbit-bench`, a real benchmark harness, actually run against this dev machine with real repeated trials — see [docs/research/gen14-performance-lab.md](docs/research/gen14-performance-lab.md) for the actual numbers and [ADR-017](docs/adr/017-performance-lab.md) for the harness design. Run it yourself: `cargo build --workspace && ./target/debug/orbit-bench.exe`.
+GEN 0 (research, no code) through GEN 14 (performance lab) are complete. GEN 15 adds `orbit snapshot history <path>`: a real timeline over every snapshot ever saved for a workspace, each consecutive pair diffed with GEN 10's existing `diff()` — plus a real "dependency changed" signal (a content hash per well-known lockfile). No new persistence mechanism; the event bus is ephemeral, so the only real historical corpus is GEN 10's explicit snapshots. See [ADR-018](docs/adr/018-workspace-time-travel.md).
 
 ```
 cargo build --workspace
@@ -26,6 +26,7 @@ cargo test --workspace
 ./target/debug/orbit.exe snapshot list <path>            # every snapshot id saved for <path>
 ./target/debug/orbit.exe snapshot show <path> <id>       # read one back
 ./target/debug/orbit.exe snapshot diff <path> <id1> <id2> # what changed between two snapshots
+./target/debug/orbit.exe snapshot history <path>          # every saved snapshot, diffed against the one before it
 ./target/debug/orbit.exe snapshot reproduce <path> <id>          # report the gap vs. the current environment
 ./target/debug/orbit.exe snapshot reproduce <path> <id> --apply  # ...and actually run the suggested command(s)
 ./target/debug/orbit.exe snapshot image export <path> <out-file>            # WSL-hosted workspace? full distro filesystem, bit-for-bit
@@ -36,7 +37,7 @@ cargo test --workspace
 ./target/debug/orbit.exe build <cwd> -- <command> [args...]  # launch and observe a real build command
 ```
 
-Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-016](docs/adr/016-build-intelligence.md) (plus [ADR-009](docs/adr/009-snapshot-model.md)) for what was actually built and why.
+Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare/history, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection), `bench/orbit-bench` (real repeated-trial benchmark harness). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-018](docs/adr/018-workspace-time-travel.md) for what was actually built and why.
 
 ### GEN 0 — Research and Windows Lab
 
