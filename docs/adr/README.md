@@ -27,5 +27,6 @@ Format: [`000-template.md`](000-template.md). An ADR is written **after** the de
 | 021 | [Large-Scale Workspace Graph](021-large-scale-workspace-graph.md) | GEN 18 | accepted |
 | 022 | [Orbit User Experience](022-orbit-user-experience.md) | GEN 19 | accepted |
 | 023 | [Capstone](023-capstone.md) | GEN 20 | accepted |
+| 024 | [`orbit doctor`](024-doctor.md) | post-roadmap | accepted |
 
 This table grows as generations reveal decisions GEN 0 couldn't anticipate — it's a living backlog, not a fixed spec.
