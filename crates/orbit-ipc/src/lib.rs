@@ -402,7 +402,17 @@ pub enum ResponseBody {
     /// — the tracked set will never grow past the root pid itself. Told
     /// up front, not discovered from a suspiciously empty report later.
     BuildStarted { tracking: bool },
-    BuildReported { explanation: ExplanationInfo, tracked_pid_count: usize, elevated: bool },
+    BuildReported {
+        explanation: ExplanationInfo,
+        tracked_pid_count: usize,
+        elevated: bool,
+        /// The raw, chronological event sequence for the tracked pid set —
+        /// post-roadmap (`orbit trace`, ADR-029). `#[serde(default)]` so an
+        /// older client parsing a newer server's response still succeeds,
+        /// same pattern `EventInfo::pid` already established.
+        #[serde(default)]
+        timeline: Vec<EventInfo>,
+    },
     /// The request was well-formed but couldn't be satisfied, or was
     /// malformed/unsupported-version. Never a crash, always this instead.
     Error { message: String },

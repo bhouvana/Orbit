@@ -36,6 +36,7 @@ commands:\n  \
   events [limit] [workspace-path]\n  \
   diagnose [limit] [workspace-path]\n  \
   build <cwd> -- <command> [args...]\n  \
+  trace <cwd> -- <command> [args...]     same as build, prints the raw chronological event timeline instead of the aggregate\n  \
   terminal install\n  \
   doctor [path]          real health-check report: Core reachability, telemetry, environment, toolchain presence, services\n\n\
 flags:\n  \
@@ -130,7 +131,7 @@ fn main() {
                     command_args.remove(0);
                 }
                 match cwd {
-                    Some(cwd) if !command_args.is_empty() => build(cwd, command_args),
+                    Some(cwd) if !command_args.is_empty() => build(cwd, command_args, false),
                     _ => Err("usage: orbit services launch <cwd> -- <command> [args...]".to_string()),
                 }
             }
@@ -226,8 +227,25 @@ fn main() {
                 command_args.remove(0);
             }
             match cwd {
-                Some(cwd) if !command_args.is_empty() => build(cwd, command_args),
+                Some(cwd) if !command_args.is_empty() => build(cwd, command_args, false),
                 _ => Err("usage: orbit build <cwd> -- <command> [args...]".to_string()),
+            }
+        }
+        // Post-roadmap (ADR-029): the same real spawn-track-report round
+        // trip `build`/`services launch` already do — a real, honest first
+        // slice of directive §17/§18's "causal timeline," not the full
+        // trace/replay vision (start/stop/live/export/replay against an
+        // arbitrary time window) in one pass. `trace` renders the raw,
+        // chronological event sequence instead of the aggregate.
+        Some("trace") => {
+            let cwd = args.next();
+            let mut command_args: Vec<String> = args.collect();
+            if command_args.first().map(String::as_str) == Some("--") {
+                command_args.remove(0);
+            }
+            match cwd {
+                Some(cwd) if !command_args.is_empty() => build(cwd, command_args, true),
+                _ => Err("usage: orbit trace <cwd> -- <command> [args...]".to_string()),
             }
         }
         Some("terminal") => match args.next().as_deref() {
@@ -467,7 +485,14 @@ fn process_kill(pid: u32, confirmed: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn build(cwd: String, command_args: Vec<String>) -> Result<(), String> {
+/// `show_timeline`: `false` for `orbit build`/`orbit services launch`
+/// (print the aggregate `Explanation`, existing GEN 13/20 behavior,
+/// unchanged); `true` for `orbit trace` (post-roadmap, ADR-029) — print
+/// the raw chronological event sequence instead. Both come from the exact
+/// same `BuildStart`/`BuildReport` round trip and the exact same tracked
+/// pid set; this parameter only changes what gets rendered, not what
+/// Core does.
+fn build(cwd: String, command_args: Vec<String>, show_timeline: bool) -> Result<(), String> {
     let program = &command_args[0];
     let mut child = std::process::Command::new(program)
         .args(&command_args[1..])
@@ -496,9 +521,13 @@ fn build(cwd: String, command_args: Vec<String>) -> Result<(), String> {
     println!("finished in {:.2}s — exit status: {status}", elapsed.as_secs_f64());
 
     match request(RequestBody::BuildReport { root_pid })? {
-        ResponseBody::BuildReported { explanation, tracked_pid_count, elevated } => {
+        ResponseBody::BuildReported { explanation, tracked_pid_count, elevated, timeline } => {
             println!("tracked {tracked_pid_count} process(es) (elevated={elevated})");
-            print_explanation(&explanation);
+            if show_timeline {
+                print_timeline(&timeline);
+            } else {
+                print_explanation(&explanation);
+            }
         }
         ResponseBody::Error { message } => eprintln!("orbit-core error: {message}"),
         other => return Err(format!("unexpected response: {other:?}")),
@@ -1041,7 +1070,7 @@ fn print(body: ResponseBody) {
         }
         ResponseBody::Diagnosis { explanation } => print_explanation(&explanation),
         ResponseBody::BuildStarted { tracking } => println!("tracking: {tracking}"),
-        ResponseBody::BuildReported { explanation, tracked_pid_count, elevated } => {
+        ResponseBody::BuildReported { explanation, tracked_pid_count, elevated, .. } => {
             println!("tracked {tracked_pid_count} process(es) (elevated={elevated})");
             print_explanation(&explanation);
         }
@@ -1106,6 +1135,24 @@ fn print_explanation(e: &orbit_ipc::ExplanationInfo) {
         for a in &e.anomalies {
             println!("  - {a}");
         }
+    }
+}
+
+/// `orbit trace`'s own view of `BuildReported.timeline` (post-roadmap,
+/// ADR-029) — the raw, chronological sequence, no aggregation. Real,
+/// honest labeling: this is *observed correlation* (same tracked pid set
+/// `build`/`services launch` already use), never a causal claim between
+/// rows (directive §16/§17).
+fn print_timeline(events: &[orbit_ipc::EventInfo]) {
+    if events.is_empty() {
+        println!("(no events recorded for this window)");
+        return;
+    }
+    let t0 = events[0].timestamp_ms;
+    println!("{:<8} {:<8} {:<24} DETAIL", "T+MS", "PID", "OPERATION");
+    for e in events {
+        let pid = e.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".to_string());
+        println!("{:<8} {:<8} {:<24} {}", e.timestamp_ms.saturating_sub(t0), pid, e.operation, e.detail.as_deref().unwrap_or(""));
     }
 }
 

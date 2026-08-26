@@ -739,8 +739,24 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             let events: Vec<orbit_events::Event> = bus.recent(1_000_000).into_iter().filter(|e| e.pid.is_some_and(|pid| tracked.contains(&pid))).collect();
             let explanation = orbit_diagnostics::explain(&events, None);
             let names = live_process_names();
+            // Post-roadmap (`orbit trace`, ADR-029): the raw, chronological
+            // (`bus.recent` is already oldest-first) event sequence for
+            // this tracked pid set — the real, honest first slice of
+            // directive §17/§18's "causal timeline." Not a new
+            // correlation-id mechanism: the tracked pid set `BuildTracker`
+            // already computes (GEN 13, ADR-016) *is* the correlation key,
+            // reused rather than reinvented. `explanation` (the aggregate)
+            // is unchanged and still returned alongside it — `trace` and
+            // `build`/`services launch` share one request/response, just
+            // render different parts of the same real data.
+            let timeline: Vec<orbit_ipc::EventInfo> = events.into_iter().map(|e| to_event_info(e, None)).collect();
             bus.emit("build.report", Some(root_pid), None, Some(format!("tracked={} events={}", tracked.len(), explanation.total_events)));
-            Response::new(ResponseBody::BuildReported { explanation: to_explanation_info(explanation, &names), tracked_pid_count: tracked.len(), elevated: state.etw_process_active })
+            Response::new(ResponseBody::BuildReported {
+                explanation: to_explanation_info(explanation, &names),
+                tracked_pid_count: tracked.len(),
+                elevated: state.etw_process_active,
+                timeline,
+            })
         }
     }
 }
