@@ -1,90 +1,395 @@
+<div align="center">
+
 # Orbit
 
-A system-level developer workspace platform for Windows.
+**A system-level developer workspace platform for Windows — real Win32/ETW mechanisms,
+an explicit CLI ↔ Core IPC boundary, and a research discipline that treats every
+generation as a hypothesis to verify against a real machine, not a feature to ship.**
 
-Orbit's thesis: a developer workspace — source, toolchain, processes, services, dependencies, network, resources — should be a first-class object the operating system understands, not a set of independently-observed primitives the developer has to mentally assemble. The full project directive — vision, architecture, roadmap (GEN 0–20), and engineering standards — lives in [`CLAUDE.md`](CLAUDE.md). The process followed for every generation lives in [`docs/workflow.md`](docs/workflow.md).
+![Platform](https://img.shields.io/badge/platform-Windows-0078d6?style=flat-square)
+![Rust](https://img.shields.io/badge/Rust-2021%20edition-dea584?style=flat-square)
+![Build](https://img.shields.io/badge/cargo%20build-clean-1f8f6e?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-133%20passing-1f8f6e?style=flat-square)
+![ADRs](https://img.shields.io/badge/design%20decisions-29%20ADRs-b5790c?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.1.0-b5790c?style=flat-square)
 
-## Status: GEN 0–20 complete (roadmap), + post-roadmap `orbit doctor`
+</div>
 
-GEN 0 through GEN 20 are complete — the full planned generational arc; see [ADR-023](docs/adr/023-capstone.md) and [docs/research/gen20-capstone-walkthrough.md](docs/research/gen20-capstone-walkthrough.md) for the capstone's real, captured evidence and honest scope (not a claim the product is finished). Since then, continuing a broader post-roadmap "Orbit 2.0" pitch one real slice at a time (two real tensions — a kernel driver re-opening, an unbuilt event-correlation model for `trace`/`replay` — flagged rather than built on enthusiasm): `orbit doctor` ([ADR-024](docs/adr/024-doctor.md)), then `process tree`/`process inspect`/`memory`/`fs hotspots` ([ADR-025](docs/adr/025-process-memory-fs-visibility.md)), then `orbit cpu` ([ADR-026](docs/adr/026-per-process-cpu-time.md)). Once explicitly authorized: `process kill`/`services stop` with real safety guards ([ADR-027](docs/adr/027-process-kill.md)); `orbit net bandwidth`, a real ETW field that was already arriving and being discarded ([ADR-028](docs/adr/028-network-bandwidth.md)); `orbit trace`, the real first slice of the `trace`/`replay` pitch, not the full vision ([ADR-029](docs/adr/029-trace-timeline.md)). The kernel driver item was declined outright — no real evidence exists that ETW is insufficient, and authorization doesn't manufacture that evidence.
+---
+
+## Contents
+
+- [What is Orbit](#what-is-orbit)
+- [What you can actually do with it](#what-you-can-actually-do-with-it)
+- [Architecture](#architecture)
+- [Findings that stand out](#findings-that-stand-out)
+- [Verification methodology](#verification-methodology)
+- [Repository layout](#repository-layout)
+- [Getting started](#getting-started)
+- [How this was built](#how-this-was-built)
+- [What this honestly is not (yet)](#what-this-honestly-is-not-yet)
+- [Documentation](#documentation)
+
+## What is Orbit
+
+Windows exposes a developer's working environment as a pile of independent primitives —
+files, processes, services, network connections, environment variables, toolchains,
+packages, WSL distros — that the developer has to mentally assemble into "this project"
+every single time they context-switch. Orbit's thesis: **a developer workspace should be
+a first-class object the operating system understands**, not something reconstructed by
+hand from `ps`, `netstat`, `.env` files, and memory.
+
+Orbit is a client/server system: **Orbit Core** (`orbit-core.exe`) is a long-running,
+optionally-elevated background service that speaks Win32 process/network APIs and
+consumes real Windows kernel ETW providers; **the Orbit CLI** (`orbit.exe`) is a thin,
+never-elevated client that talks to Core over a real, ACL'd named pipe and never
+executes a mutating action itself except at the invoking user's own privilege — the
+CLI kills processes and runs reproduction commands, Core only ever computes and
+observes, specifically so an elevated Core can never become a confused deputy for an
+unelevated caller (see [ADR-010](docs/adr/010-environment-reproduction.md),
+[ADR-027](docs/adr/027-process-kill.md)). Nothing here is a kernel driver — every
+mechanism is real, documented Win32/ETW, chosen only after checking whether user-mode
+APIs already answer the question (see
+[Kernel component policy](#kernel-component-policy)).
+
+Orbit is **not** another IDE, terminal, package manager, Docker GUI, task manager, or
+dashboard. It integrates with all of these; it doesn't reduce itself to any one of them.
+
+## What you can actually do with it
+
+**Understand a workspace in one view.** `orbit init <path>` composes ecosystem
+detection, toolchain/version status, and running services into one real report — no
+new mechanism, three existing requests composed client-side.
+
+**Validate an environment with a real exit code.** `orbit validate <path>` checks
+declared vs. actual toolchain versions and fails (exit 1) on a real mismatch —
+scriptable, CI-usable.
+
+**See what's actually running, ranked.** `orbit ps` / `orbit process tree` /
+`orbit memory` / `orbit cpu` — real Win32 Toolhelp + per-process `GetProcessTimes`,
+sorted by working set or accumulated CPU time, not just listed.
+
+**Kill something, safely.** `orbit process kill <pid>` dry-runs by default, refuses
+pid 0/4/Core's own pid/itself, and only ever calls `TerminateProcess` from the CLI
+itself — never proxied through a possibly-elevated Core
+([ADR-027](docs/adr/027-process-kill.md)).
+
+**Snapshot a workspace and reproduce it elsewhere.** `orbit snapshot create` captures
+Git state, toolchain versions, lockfile hashes, processes, and listening services to a
+real JSON file; `orbit snapshot reproduce --apply` closes a real version gap by running
+`rustup install <exact-version>` — verified for real by installing a genuinely different
+signed Rust release side-by-side ([ADR-010](docs/adr/010-environment-reproduction.md)).
+For a WSL-hosted workspace, `orbit snapshot image export/import` does the same at the
+level of the *entire distro filesystem* via `wsl --export`/`--import` — proven with a
+real 4.1 GB round trip, content-verified on both ends, not just "a distro exists."
+
+**Walk a workspace's own history.** `orbit snapshot history <path>` diffs every saved
+snapshot against the one before it — branch, commit, toolchain, and a real
+dependency-changed signal from lockfile content hashing
+([ADR-018](docs/adr/018-workspace-time-travel.md)).
+
+**Launch and observe a build or a service.** `orbit build` / `orbit services launch`
+spawn a command you name (Orbit never guesses a canonical build/service command — see
+[ADR-016](docs/adr/016-build-intelligence.md)), track its live process tree via the
+real ETW process trace, and report what happened. `orbit trace` renders the same real
+data as a raw chronological timeline instead of an aggregate
+([ADR-029](docs/adr/029-trace-timeline.md)).
+
+**See real filesystem and network activity, elevated.** `orbit fs hotspots` /
+`orbit net bandwidth` aggregate live ETW file-create/delete and TCP send/receive events
+— the network byte-count parsing was a real find: the field was already arriving
+through the existing trace and being silently discarded
+([ADR-028](docs/adr/028-network-bandwidth.md)).
+
+**Get a real health check.** `orbit doctor [path]` — Core reachability, telemetry
+status, environment validation, toolchain presence (git/docker/wsl), workspace
+services, one real report, real exit code.
+
+**Live in the tools you already use.** A system tray icon with live Core status
+(`crates/orbit-tray`), a Windows Terminal profile (`orbit terminal install`, a real
+dynamic-profile fragment per Microsoft's own documented format), and a VS Code extension
+(`ide/vscode-orbit/`) that shells `orbit --json` rather than re-implementing the wire
+protocol.
+
+## Architecture
+
+```mermaid
+graph TB
+    IPC["orbit-ipc\nwire protocol: Request/Response,\nJSON-per-line, versioned"]
+    EVENTS["orbit-events\nbounded FIFO-eviction event bus,\nreceived/dropped/buffered stats"]
+    WORKSPACE["orbit-workspace\necosystem detection, environment engine,\nGit branch/commit, WSL distro resolution"]
+    PROCESS["orbit-process\nWin32 Toolhelp snapshot, per-process\nenrichment (path/RSS/CPU time),\nIP Helper TCP/UDP tables"]
+    ETW["orbit-etw\n3 real kernel ETW traces:\nprocess, file, network"]
+    SNAPSHOT["orbit-snapshot\non-disk JSON persistence,\ndiff/history, environment\nreproduction plans"]
+    DIAG["orbit-diagnostics\nevent aggregation, rate\nanomaly detection"]
+
+    CORE["orbit-core (orbit-core.exe)\nthread-per-connection server,\nACL'd named pipe, bounded reads,\nBuildTracker pid-lineage tracking"]
+    CLI["orbit-cli (orbit.exe)\nnever elevated; executes every\nmutating action itself"]
+    TRAY["orbit-tray (orbit-tray.exe)\nreal Win32 message pump +\ntray-icon crate"]
+    VSCODE["ide/vscode-orbit\nseparate TypeScript subproject,\nshells orbit --json"]
+
+    WORKSPACE --> CORE
+    PROCESS --> CORE
+    EVENTS --> CORE
+    ETW --> CORE
+    SNAPSHOT --> CORE
+    DIAG --> CORE
+    IPC --> CORE
+    IPC --> CLI
+    IPC --> TRAY
+    SNAPSHOT --> PROCESS
+    SNAPSHOT --> WORKSPACE
+    DIAG --> EVENTS
+    CLI -.->|"named pipe,\nACL'd, GEN 17"| CORE
+    TRAY -.->|"named pipe"| CORE
+    VSCODE -.->|"spawns orbit.exe --json,\nnever the wire protocol"| CLI
+
+    subgraph WIN["Real Windows mechanisms — no kernel driver"]
+        WIN32["Win32: Toolhelp, OpenProcess,\nGetProcessTimes, IP Helper"]
+        ETWK["ETW: Kernel-Process,\nKernel-File, Kernel-Network"]
+        NAMEDPIPE["Named pipe: PipeListenerOptions,\nexplicit SDDL DACL (GEN 17)"]
+        WSLAPI["wsl.exe: --export/--import,\n--list --verbose"]
+    end
+    PROCESS -.-> WIN32
+    ETW -.-> ETWK
+    CORE -.-> NAMEDPIPE
+    SNAPSHOT -.-> WSLAPI
+```
+
+Every box is a real, independently-tested `cargo` crate under `crates/` — later crates
+depend on earlier ones rather than duplicating them (`orbit-snapshot` reuses
+`orbit-process`'s enrichment and `orbit-workspace`'s environment engine directly;
+`orbit-diagnostics` reuses `orbit-events`'s bus; `orbit-core` composes all of them behind
+one IPC surface). The dashed arrows are real trust/process boundaries, not library
+dependencies — the CLI/tray talk to Core only over the named pipe GEN 17 hardened, and
+the VS Code extension talks to the CLI only, never to Core directly. See
+[Repository layout](#repository-layout) for what's on disk, and
+[docs/adr/](docs/adr/) for why each boundary is where it is.
+
+## Findings that stand out
+
+Four real results, pulled from this repo's own commit history and ADRs — not
+illustrations.
+
+**A silently world-readable pipe, running the whole session.** GEN 17 walked the GEN 0
+threat model's own IPC table against the real, running code — not just re-read it — and
+found that `orbit-core`'s named pipe had been created with Windows's *default* security
+descriptor since GEN 1, which (per Microsoft's own `CreateNamedPipeW` documentation)
+grants read access to **Everyone and anonymous**. Fixed by switching to the
+Windows-native `PipeListenerOptions` API with an explicit SDDL DACL restricted to owner
++ SYSTEM + Administrators — verified by re-running the full 38-test IPC suite under the
+new restrictive ACL to confirm legitimate access still worked
+([ADR-020](docs/adr/020-security-hardening.md)).
+
+**A real denial-of-service, and two real dead ends before the fix that worked.** GEN 16
+found that Core's accept loop was single-threaded with no read timeout — one client that
+connected and never finished a request line blocked *every other client*, forever. The
+obvious fix (`set_recv_timeout`) turned out to be a hard `Unsupported` on Windows named
+pipes; the fallback (`set_nonblocking` + a hand-built poll loop) compiled clean but broke
+the real test suite with `BrokenPipe`/truncated JSON, traced to `interprocess`'s Windows
+nonblocking mode running on the legacy, documented-unreliable `PIPE_NOWAIT` flag. The fix
+that actually works — thread-per-connection — is architecturally simpler than both
+rejected attempts. Both dead ends are left as comments at their original code locations
+on purpose ([ADR-019](docs/adr/019-failure-and-recovery.md)).
+
+**A real performance mystery, reproduced and left open rather than hand-waved.** GEN 18
+stress-tested `process.snapshot` under 200 real actively-spawning child processes:
+median latency grew ~6x against a ~3.5x process-count increase, and the worst trial hit
+961ms — a real, disproportionate blowup. It is **not** root-caused (no WinDbg in this
+lab) and was **not** "fixed" by guessing — named as real, open follow-up work instead
+([ADR-021](docs/adr/021-large-scale-workspace-graph.md)).
+
+**Reading the real manifest before assuming a new mechanism was needed.** Post-roadmap,
+`network bandwidth` looked like it needed a whole new ETW subscription. Fetching the
+actual published `Microsoft-Windows-Kernel-Network.xml` manifest first showed that TCP
+send/receive events share the *exact same keyword* the existing GEN 7 trace already
+subscribed to — the byte-count data had been arriving the entire time, just discarded
+into an `Other()` catch-all. Zero new mechanism; real parsing of a field that was already
+there ([ADR-028](docs/adr/028-network-bandwidth.md)).
+
+## Verification methodology
+
+Every generation follows the same loop, recorded in
+[`docs/workflow.md`](docs/workflow.md): inspect the existing architecture and ADRs
+first, research the real Windows mechanism (Microsoft Learn or the actual crate source —
+never invented), identify the highest-risk decision, plan, implement, **run the real
+binary against this real machine**, and only then write the ADR. A generation is not
+complete because code compiles or a demo works — [`CLAUDE.md`](CLAUDE.md) §33's
+Definition of Done requires documented architecture, defined invariants, tests, tested
+failure modes, measured performance where relevant, considered security implications,
+and documented limitations, every time.
+
+- **Real binaries over mocks.** Every ETW trace, every WSL export, every `rustup
+  install`, every named-pipe ACL fix was verified by actually running `orbit-core.exe`
+  and `orbit.exe` on this machine — not simulated. Several real bugs (a WSL path
+  canonicalization bug, an unelevated startup-diagnostic string miscounted as a file
+  path, a PowerShell-encoding bug in `install.ps1` itself) were only ever found this way.
+- **Real repeated-trial benchmarking**, not single readings —
+  [`bench/orbit-bench`](bench/orbit-bench) computes real min/mean/p50/p95/max over
+  repeated real trials; see [`docs/research/`](docs/research/) for the actual numbers
+  and their honest interpretation (including the GEN 18 finding above, reported as
+  found, not hidden).
+- **Real fuzzing**, not a framework for its own sake — a fixed batch of hostile byte
+  sequences (invalid UTF-8, truncated JSON, control bytes, unbalanced braces) run
+  against a real live Core, asserting only that it survives and keeps serving.
+- **Never claim more than the evidence supports.** `CLAUDE.md` §41's Honesty Rule is
+  enforced throughout: this README does not call Orbit "production ready," "secure," or
+  "feature-complete" — see [What this honestly is not (yet)](#what-this-honestly-is-not-yet).
+
+## Repository layout
 
 ```
-./target/debug/orbit.exe --help                 # real usage text, exit 0
-./target/debug/orbit.exe --json ping             # any command + --json -> raw ResponseBody as JSON
-./target/debug/orbit.exe terminal install        # register an "Orbit" Windows Terminal profile
-./target/debug/orbit-tray.exe                    # tray icon, live Core status in the tooltip, Quit menu item
+CLAUDE.md              The full project constitution: vision, architecture, roadmap,
+                        engineering standards, the generational Definition of Done.
+docs/workflow.md        The step-by-step process every generation actually follows.
+docs/threat-model.md    STRIDE-lite threat model, updated with real findings (GEN 17).
+docs/adr/                29 architecture decision records, one per real decision —
+                        Problem, Context, Decision, Verification, Security
+                        implications, Limitations, every time.
+docs/research/           Real repeated-trial benchmark results and their interpretation.
+plans/                  One PLAN-*.md per generation, written before implementation.
+
+crates/
+  orbit-ipc/             Wire protocol: Request/Response, versioned, JSON-per-line.
+  orbit-core/             The server: IPC handling, ETW trace wiring, BuildTracker,
+                        PidHistory, every RequestBody handler.
+  orbit-cli/              orbit.exe — every command, never elevated, executes every
+                        mutating action itself.
+  orbit-workspace/        Ecosystem detection, environment engine, Git/WSL resolution.
+  orbit-process/          Win32 Toolhelp + per-process enrichment + IP Helper.
+  orbit-events/            Bounded, thread-safe, FIFO-eviction event bus.
+  orbit-etw/               Three real kernel ETW traces: process, file, network.
+  orbit-snapshot/          On-disk snapshot persistence, diff/history, reproduction.
+  orbit-diagnostics/       Event aggregation, rate-based anomaly detection.
+  orbit-tray/              System tray status icon (orbit-tray.exe).
+
+bench/orbit-bench/       Real repeated-trial benchmark harness, hand-rolled stdlib
+                        Instant timing (several benchmarks don't fit a micro-benchmark
+                        framework's shape — see ADR-017).
+ide/vscode-orbit/         Separate TypeScript subproject: VS Code extension, shells
+                        orbit.exe --json, never re-implements the wire protocol.
+install.ps1              Real one-command build + install (see Getting started).
 ```
 
-`ide/vscode-orbit/`: `npm install && npm run compile`, then `F5` in VS Code to run it (Extension Development Host) — see its own README for real, non-interactive verification via `smoke-test.js`.
+## Getting started
 
+Requires [Rust](https://rustup.rs) (any recent stable toolchain — this repo builds
+clean on 2021 edition) and Git. Windows only — see
+[Kernel component policy](#kernel-component-policy) and
+[docs/windows-mechanisms.md](docs/windows-mechanisms.md) for why.
+
+### One command
+
+```powershell
+git clone <this-repo-url> Orbit
+cd Orbit
+.\install.ps1
 ```
+
+Real, not aspirational — this exact script was run against this exact checkout while
+writing this README: a real `cargo build --workspace --release`, real binaries copied to
+`%LOCALAPPDATA%\Orbit\bin`, that directory added to your real, persisted user `PATH`
+(registry, not a session-only variable). Open a new terminal and:
+
+```powershell
+orbit doctor              # real health check
+orbit-core.exe            # start Core (add "Run as Administrator" for live ETW)
+orbit init .               # understand whatever directory you're standing in
+```
+
+`install.ps1 -LinkOnly` re-links `PATH` without rebuilding. The script requires `cargo`
+already installed and will tell you plainly (not silently install a toolchain) if it
+isn't. No public remote is configured for this repository yet — once one exists, the
+`git clone` step above collapses into a real `irm <raw-script-url> | iex` one-liner; see
+the script's own header comment.
+
+### From source, without the installer
+
+```powershell
 cargo build --workspace
-cargo test --workspace
-./target/debug/orbit-core.exe &      # run the server (add "as Administrator" for live ETW)
-./target/debug/orbit.exe ping        # pong from orbit-core (pid ..., v0.1.0)
-./target/debug/orbit.exe status      # reports etw.process=/etw.file=/etw.net=/cpu_time=
-./target/debug/orbit.exe workspace .
-./target/debug/orbit.exe init <path>      # discover + environment + services in one view
-./target/debug/orbit.exe validate <path>  # pass/fail on declared vs. actual toolchain versions (real exit code)
-./target/debug/orbit.exe doctor [path]    # health-check report: Core reachability, telemetry, environment, toolchain presence, services
-./target/debug/orbit.exe process tree [path]      # parent/child process tree
-./target/debug/orbit.exe process inspect <pid>    # full detail for one process
-./target/debug/orbit.exe memory [limit] [path]    # processes sorted by working set, largest first
-./target/debug/orbit.exe fs hotspots [path] [event-limit]  # recent file create/delete events aggregated by path (elevated only)
-./target/debug/orbit.exe cpu [limit] [path]       # processes sorted by accumulated CPU time, largest first
-./target/debug/orbit.exe process kill <pid> [--yes]    # terminate a process; dry-run without --yes
-./target/debug/orbit.exe services stop <pid> [--yes]   # same, service-oriented name
-./target/debug/orbit.exe net bandwidth [path] [event-limit]  # TCP send/receive bytes by pid (elevated only)
-./target/debug/orbit.exe trace <cwd> -- <command> [args...]  # same as build, prints the raw chronological timeline
-./target/debug/orbit.exe discover .  # git (branch), rust, node, ... — whatever this dir contains
-./target/debug/orbit.exe ps          # every process visible to this session
-./target/debug/orbit.exe ps <path>   # processes whose executable lives under <path>
-./target/debug/orbit.exe net         # every TCP/UDP connection, owning PID included — no elevation needed
-./target/debug/orbit.exe net <path>  # connections owned by processes whose executable lives under <path>
-./target/debug/orbit.exe env <path>       # declared vs. actual toolchain version, package manager
-./target/debug/orbit.exe services [path]  # this workspace's processes and the ports they're listening on
-./target/debug/orbit.exe snapshot create <path>          # capture and persist a point-in-time snapshot
-./target/debug/orbit.exe snapshot list <path>            # every snapshot id saved for <path>
-./target/debug/orbit.exe snapshot show <path> <id>       # read one back
-./target/debug/orbit.exe snapshot diff <path> <id1> <id2> # what changed between two snapshots
-./target/debug/orbit.exe snapshot history <path>          # every saved snapshot, diffed against the one before it
-./target/debug/orbit.exe snapshot reproduce <path> <id>          # report the gap vs. the current environment
-./target/debug/orbit.exe snapshot reproduce <path> <id> --apply  # ...and actually run the suggested command(s)
-./target/debug/orbit.exe snapshot image export <path> <out-file>            # WSL-hosted workspace? full distro filesystem, bit-for-bit
-./target/debug/orbit.exe snapshot image import <file> <name> <location>     # restore it as a new distro
-./target/debug/orbit.exe events               # what Core has done recently — live etw.process_*/etw.file_*/etw.net_* events if elevated
-./target/debug/orbit.exe events 50 <path>     # only events whose pid belongs to a process under <path>
-./target/debug/orbit.exe diagnose [limit] [path]  # event counts by category/process, timeline window, rate anomalies
-./target/debug/orbit.exe build <cwd> -- <command> [args...]  # launch and observe a real build command
-./target/debug/orbit.exe services launch <cwd> -- <command> [args...]  # same mechanism, for a service instead of a build
+cargo test --workspace                # 133 tests
+.\target\debug\orbit-core.exe          # run the server directly
+.\target\debug\orbit.exe ping          # pong from orbit-core (pid ..., v0.1.0)
 ```
 
-Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare/history, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection), `crates/orbit-tray` (system tray status icon), `bench/orbit-bench` (real repeated-trial benchmark harness). `ide/vscode-orbit/` (separate TypeScript subproject, VS Code extension). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-029](docs/adr/029-trace-timeline.md) for what was actually built and why.
+Full command reference: `orbit --help`, or see every ADR's own real, verified usage
+example under [`docs/adr/`](docs/adr/).
 
-### GEN 0 — Research and Windows Lab
+### VS Code extension
 
-No Orbit code existed yet, by design. GEN 0 was research and environment inspection. See:
+```powershell
+cd ide/vscode-orbit
+npm install
+npm run compile
+```
 
-- [`docs/gen0-lab-status.md`](docs/gen0-lab-status.md) — what's installed on the dev machine, what isn't, and when each gap actually needs closing.
-- [`docs/windows-mechanisms.md`](docs/windows-mechanisms.md) — the Windows APIs/ETW providers/kernel mechanisms available for each subsystem Orbit needs, and the kernel-vs-user-space decision for each, with reasoning.
-- [`docs/threat-model.md`](docs/threat-model.md) — initial threat model for the trust boundaries this architecture will introduce.
-- [`docs/repo-structure.md`](docs/repo-structure.md) — target repository layout, and which generation creates each part.
-- [`docs/adr/`](docs/adr/) — architecture decision record index and backlog.
-- [`plans/PLAN-GEN0.md`](plans/PLAN-GEN0.md) — this generation's checklist and handoff to GEN 1.
+`F5` in VS Code runs it (Extension Development Host). `node smoke-test.js` verifies its
+exact runtime logic against a real running Core without needing an interactive VS Code
+session — see the extension's own README.
+
+## How this was built
+
+Orbit was built as twenty planned generations (`CLAUDE.md` §32's roadmap, GEN 0 through
+the capstone) plus real, evidence-gated post-roadmap work — never all at once, each
+generation opened only when its prerequisites existed. The same loop every time:
+research the real Windows mechanism first, identify the highest-risk decision, ask the
+user only when a choice materially changes scope/security/architecture (not for routine
+implementation work), implement, run the real binary, benchmark where it matters,
+document. GEN 6 measured ETW against a kernel minifilter for real before choosing —
+and reported the classic MOF `FileIo` provider as a real dead end (delivered nothing
+usable) rather than omitting the attempt. GEN 14 built a real benchmark lab and reported
+a real, un-flattering number (`process.snapshot` costing 12–15ms on this dev machine,
+two orders of magnitude above every other in-process benchmark) instead of rounding it
+away. Post-roadmap, a "build a kernel driver" request was declined outright — not
+because it wasn't asked for clearly, but because `CLAUDE.md` §10's own gate ("why must
+this execute in kernel mode?") had no real evidence behind it, and permission to proceed
+doesn't manufacture that evidence.
+
+The full generation-by-generation record — every real bug found and fixed, every
+benchmark, every rejected alternative — lives in [`CLAUDE.md`](CLAUDE.md)'s "Current
+Status" section and [`docs/adr/`](docs/adr/), not duplicated here.
+
+## What this honestly is not (yet)
+
+Per `CLAUDE.md` §41's Honesty Rule, restated directly rather than left implicit:
+
+- **Not "production ready."** No multi-machine testing, no load testing beyond +200
+  real processes, no security audit beyond GEN 17's own real (and real-limited) pass,
+  no packaging/code-signing/auto-update story.
+- **Not fully explained.** The GEN 18 process-churn tail-latency spike (961ms worst
+  case) is real, reproduced, and still not root-caused.
+- **Not connection-flood hardened.** GEN 16 fixed one hung connection blocking
+  everyone; a sustained flood of many simultaneous connections is still unbounded
+  (named directly in ADR-020's Limitations).
+- **Not re-benchmarked elevated.** GEN 14's real repeated-trial numbers are all
+  unelevated; the "full telemetry" cost is still whatever single-trial numbers earlier
+  ADRs produced.
+- **Not a real Workspace Graph yet.** `CLAUDE.md` §6 describes a typed, persistent,
+  queryable graph as the central abstraction; what exists is several independent flat
+  stores joined at query time by shared keys (pid, path, workspace root) — real,
+  documented at every point it came up (see ADR-013's "correlation lives as a query
+  capability, not a graph schema change"), not the literal structure in the diagram.
+- **`trace`/`replay` is a real first slice, not the full vision** — one command's
+  tracked window, not arbitrary time-window capture/export/replay
+  ([ADR-029](docs/adr/029-trace-timeline.md)).
+
+None of these are hidden elsewhere in this repo — every one has its own ADR section
+saying so. This list exists so it isn't only findable by reading 29 documents.
 
 ## Kernel component policy
 
-Orbit is not assumed to need kernel-mode code. Every kernel component must answer "why must this execute in kernel mode?" — if user-mode APIs or ETW suffice, those are used instead. See `docs/windows-mechanisms.md` for the current per-subsystem decisions; as of GEN 0, zero kernel components are justified.
+Orbit is not assumed to need kernel-mode code. Every kernel component must answer "why
+must this execute in kernel mode?" — if user-mode APIs or ETW suffice, those are used
+instead. See [`docs/windows-mechanisms.md`](docs/windows-mechanisms.md) for the current
+per-subsystem decisions; as of this writing, zero kernel components are justified.
 
-## Principles
+## Documentation
 
-- Windows-first: understand and use real Windows mechanisms (Win32, ETW, minifilters, WFP, Job Objects, WSL/HCS APIs), never invented ones.
-- Evidence over assumption: performance, security, and reproducibility claims are backed by measurement, not asserted.
-- No speculative complexity: no component, abstraction, or dependency exists without a real problem forcing it.
-- Every significant architectural decision gets an ADR, written after implementation and validation — see `docs/adr/`.
-
-## Language strategy
-
-- Kernel/low-level Windows components (if and when justified): C.
-- Orbit Core, CLI: Rust.
-- Experimentation/analysis: Python, never the core runtime.
+- **[CLAUDE.md](CLAUDE.md)** — the full project constitution: vision, architecture,
+  generational roadmap, and every engineering standard this repo is held to.
+- **[docs/adr/](docs/adr/)** — 29 architecture decision records, index at
+  [docs/adr/README.md](docs/adr/README.md).
+- **[docs/research/](docs/research/)** — real repeated-trial benchmark results.
+- **[docs/threat-model.md](docs/threat-model.md)** — the real, evolving threat model.
+- **[docs/workflow.md](docs/workflow.md)** — the process every generation follows.
+- **[plans/](plans/)** — one implementation plan per generation, written before code.
