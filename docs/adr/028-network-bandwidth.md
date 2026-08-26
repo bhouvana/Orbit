@@ -26,7 +26,7 @@ Fetched the real, published `Microsoft-Windows-Kernel-Network.xml` manifest (`gi
 
 `cargo build --workspace` clean. `cargo test --workspace`: 133 tests, unchanged (no existing test exercises live network trace parsing — none of this project's ETW code has ever been unit-testable without a real elevated session, unchanged by this addition). Real binary, unelevated: `orbit net bandwidth` correctly reports "no network data-transfer events... needs an elevated Core" (honest, not fabricated) while plain `orbit net` (IP Helper, no elevation needed) continues to work exactly as before.
 
-**Real elevated verification is the one piece this ADR cannot close alone** — same as every ETW addition this project has ever shipped (GEN 5/6/7/8's process/file/network traces), the actual live parse of event IDs 10/11 against real traffic needs a real elevated session, which this generation didn't run. Structurally complete, honestly flagged as pending, not claimed as verified.
+**Real elevated verification — since closed (post-roadmap, same session as ADR-032).** The user ran a real Administrator PowerShell session: `orbit-core.exe` elevated, a real `Invoke-WebRequest` to a live HTTPS site while Core traced, then `orbit net bandwidth` (unfiltered). Real output, verbatim: three distinct real pids with nonzero sent/received byte totals, one showing `202432` received bytes — consistent with a real HTTPS page fetch. Event IDs 10/11 are confirmed live and correctly parsed against real traffic, not just structurally complete.
 
 ## Performance implications
 
