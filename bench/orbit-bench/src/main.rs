@@ -220,6 +220,143 @@ fn bench_core_cpu_overhead(n_pings: usize) -> Option<(u64, u64, Duration)> {
     Some((before, after, elapsed))
 }
 
+// --- GEN 18: Large-Scale Workspace Graph ---
+
+/// `workspace.discover` under the case that actually stresses its
+/// non-recursive design (its own doc comment, GEN 2): thousands of
+/// *top-level* entries in one directory, not files nested in subdirectories
+/// (which `discover()` never even looks at).
+fn bench_workspace_discover_wide(n_files: usize, trials: usize) -> (Duration, Stats) {
+    let dir = std::env::temp_dir().join(format!("orbit-gen18-wide-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create a real temp directory");
+
+    let setup_start = Instant::now();
+    for i in 0..n_files {
+        std::fs::write(dir.join(format!("file{i}.txt")), b"x").expect("write a real top-level file");
+    }
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").expect("write a real marker file");
+    let setup_elapsed = setup_start.elapsed();
+
+    let samples = (0..trials)
+        .map(|_| {
+            let start = Instant::now();
+            let _ = orbit_workspace::discover(&dir);
+            start.elapsed()
+        })
+        .collect();
+
+    let _ = std::fs::remove_dir_all(&dir);
+    (setup_elapsed, stats(samples))
+}
+
+/// `process.snapshot` while a real batch of additional processes is alive
+/// and visible — this machine's own real background-process count (GEN 14:
+/// 150+) plus a real, bounded, self-cleaning-up addition, not a simulated
+/// count. Returns the real visible process count alongside the latency
+/// stats, so the number being measured against is itself real evidence.
+fn bench_process_snapshot_under_real_churn(extra: usize, trials: usize) -> (Stats, usize) {
+    let mut children: Vec<std::process::Child> = Vec::with_capacity(extra);
+    for _ in 0..extra {
+        if let Ok(child) = std::process::Command::new("cmd")
+            .args(["/C", "timeout", "/t", "10", "/nobreak"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            children.push(child);
+        }
+    }
+    let visible = orbit_process::snapshot().map(|g| g.processes.len()).unwrap_or(0);
+
+    let samples = (0..trials)
+        .map(|_| {
+            let start = Instant::now();
+            let _ = orbit_process::snapshot();
+            start.elapsed()
+        })
+        .collect();
+
+    for mut c in children {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    (stats(samples), visible)
+}
+
+/// `process.snapshot_connections` (IP Helper) against a real large service
+/// graph — real bound TCP listeners, not a simulated connection table.
+/// Returns the real listener count actually achieved alongside the stats.
+fn bench_connections_at_scale(n_listeners: usize, trials: usize) -> (Stats, usize) {
+    let mut listeners = Vec::with_capacity(n_listeners);
+    for _ in 0..n_listeners {
+        if let Ok(l) = std::net::TcpListener::bind("127.0.0.1:0") {
+            listeners.push(l);
+        }
+    }
+    let count = listeners.len();
+
+    let samples = (0..trials)
+        .map(|_| {
+            let start = Instant::now();
+            let _ = orbit_process::snapshot_connections();
+            start.elapsed()
+        })
+        .collect();
+
+    drop(listeners);
+    (stats(samples), count)
+}
+
+/// `orbit_snapshot::list_for_workspace`/`history` against a real, large
+/// saved-snapshot corpus. Built via `save()` directly, not `create()` —
+/// `create()`'s own cost (real `rustc --version` spawn, real process
+/// snapshot) is already GEN 14's measurement; this generation's real target
+/// is the listing/history-walking code path at a real large file count, not
+/// re-measuring creation N times over.
+fn bench_snapshot_persistence_at_scale(n: usize) -> (Duration, Stats, Stats) {
+    let dir = std::env::temp_dir().join(format!("orbit-gen18-scale-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create a real temp directory");
+    let storage = dir.join("storage");
+
+    let setup_start = Instant::now();
+    for i in 0..n {
+        let snapshot = orbit_snapshot::Snapshot {
+            id: format!("{i:010}"),
+            taken_at_unix: i as u64,
+            workspace_root: dir.display().to_string(),
+            git_branch: Some("main".to_string()),
+            git_commit: Some(format!("commit{i}")),
+            components: vec![],
+            processes: vec![],
+            services: vec![],
+            lockfiles: vec![],
+        };
+        orbit_snapshot::save(&snapshot, &storage).expect("save a real snapshot file");
+    }
+    let setup_elapsed = setup_start.elapsed();
+
+    let list_samples = (0..20)
+        .map(|_| {
+            let start = Instant::now();
+            let _ = orbit_snapshot::list_for_workspace(&storage);
+            start.elapsed()
+        })
+        .collect();
+
+    let history_samples = (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            let _ = orbit_snapshot::history(&storage);
+            start.elapsed()
+        })
+        .collect();
+
+    let _ = std::fs::remove_dir_all(&dir);
+    (setup_elapsed, stats(list_samples), stats(history_samples))
+}
+
 fn main() {
     println!("Orbit Performance Lab (GEN 14) — real, repeated-trial measurements on this machine\n");
 
@@ -261,5 +398,24 @@ fn main() {
 
     let _ = core.kill();
     let _ = core.wait();
+
+    println!("\n=== Large-scale (GEN 18) ===");
+    let (setup, s) = bench_workspace_discover_wide(5000, 10);
+    println!("discover.wide setup: {} real top-level files in {:.3}s", 5000, setup.as_secs_f64());
+    print_stats("workspace.discover (5000 top-level entries)", &s);
+
+    let (s, visible) = bench_process_snapshot_under_real_churn(200, 10);
+    println!("process.snapshot under churn: {visible} real processes visible during the run");
+    print_stats("process.snapshot (+200 real processes)", &s);
+
+    let (s, count) = bench_connections_at_scale(500, 10);
+    println!("connections.scale: {count} real TCP listeners bound");
+    print_stats("process.snapshot_connections (500 real listeners)", &s);
+
+    let (setup, list_s, history_s) = bench_snapshot_persistence_at_scale(300);
+    println!("snapshot.persistence setup: 300 real saved snapshots in {:.3}s", setup.as_secs_f64());
+    print_stats("snapshot.list_for_workspace (300 saved)", &list_s);
+    print_stats("snapshot.history (300 saved, 299 diffs)", &history_s);
+
     println!("\ndone.");
 }
