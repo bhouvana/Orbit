@@ -350,6 +350,60 @@ fn full_version_key(raw: &str) -> Option<String> {
     (!token.is_empty()).then(|| token.to_string())
 }
 
+// --- Full-filesystem image export/import via WSL (GEN 11) ---
+//
+// A genuinely stronger bit-for-bit guarantee than `ReproductionStep::exact`
+// above: not just one toolchain binary, but the **entire filesystem** of
+// the WSL distro a workspace lives in, captured as a tar via
+// `wsl --export` and restored byte-for-byte via `wsl --import`. Real,
+// documented Windows behavior (`wsl --help`, verified against this dev
+// machine's actual `wsl.exe`, not assumed) — not invented syntax.
+//
+// Only applicable to a workspace whose root is actually WSL-hosted
+// (`\\wsl$\...` / `\\wsl.localhost\...` —
+// `orbit_workspace::wsl_distro_of`). A plain Windows-filesystem workspace
+// has no such mechanism to reproduce it exactly.
+//
+// **Docker image capture is a real, deliberately deferred sibling to
+// this, not built here**: unlike a WSL distro (whose name `discover()`
+// already resolves from the workspace path), Orbit has no safe way to
+// infer *which* Docker image corresponds to a workspace's Dockerfile — an
+// image name/tag only exists once someone runs `docker build -t <name>`,
+// information Orbit was never told. Guessing at one (e.g. from the
+// directory name) would be exactly the kind of unverified assumption this
+// project's whole ETW history (GEN 5-7) has repeatedly shown to be wrong
+// in practice. Revisit if a real, safe way to learn the image name
+// appears (e.g. reading it out of a `docker-compose.yml`'s own `image:`
+// field). Separately, this dev machine's Docker Desktop daemon was
+// confirmed *not running* during this generation's research (`docker
+// info` — pipe not found), independent of the naming problem above.
+//
+// `wsl.exe`'s own text output (e.g. `wsl --list --verbose`) is UTF-16LE,
+// not UTF-8 — a real, verified gotcha, confirmed against this dev
+// machine's actual `wsl.exe` output. Nothing here parses that output
+// (only exit codes, via `is_on_path`), so it doesn't bite this code —
+// flagged in case a future generation ever needs to read `wsl.exe`'s
+// stdout.
+
+/// `Some(("wsl", ["--export", distro, out_file]))` only when `wsl.exe` is
+/// confirmed present (`is_on_path` — the same non-mutating presence probe
+/// `reproduction_command` already uses for `rustup`).
+pub fn image_export_command(distro: &str, out_file: &Path) -> Option<(String, Vec<String>)> {
+    is_on_path("wsl").then(|| ("wsl".to_string(), vec!["--export".to_string(), distro.to_string(), out_file.display().to_string()]))
+}
+
+/// `Some(("wsl", ["--import", new_distro_name, install_location, in_file]))`
+/// — restores a tar `image_export_command` produced as a brand-new distro.
+/// Doesn't touch or require the original distro; a real, standalone
+/// operation, same reasoning `rustup install` being additive (not
+/// replacing the active default) already established for the toolchain
+/// case.
+pub fn image_import_command(new_distro_name: &str, install_location: &Path, in_file: &Path) -> Option<(String, Vec<String>)> {
+    is_on_path("wsl").then(|| {
+        ("wsl".to_string(), vec!["--import".to_string(), new_distro_name.to_string(), install_location.display().to_string(), in_file.display().to_string()])
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,6 +523,29 @@ mod tests {
         // generation's design committed to it as the one verified manager.
         assert!(is_on_path("rustup"), "rustup must be found on a machine known to have it");
         assert!(!is_on_path("orbit-gen11-definitely-not-a-real-binary-8f3c1a"));
+    }
+
+    #[test]
+    fn is_on_path_finds_the_real_wsl_on_this_dev_machine() {
+        // Not mocked: confirmed separately (`wsl --version` -> exit 0,
+        // `wsl --list --verbose` -> real Ubuntu/docker-desktop distros)
+        // before this generation's image export/import design committed
+        // to it.
+        assert!(is_on_path("wsl"), "wsl.exe must be found on a machine known to have WSL installed");
+    }
+
+    #[test]
+    fn image_export_command_is_real_for_this_dev_machines_wsl() {
+        let (program, args) = image_export_command("Ubuntu", Path::new(r"C:\temp\ubuntu.tar")).expect("wsl.exe is really on this machine's PATH");
+        assert_eq!(program, "wsl");
+        assert_eq!(args, vec!["--export".to_string(), "Ubuntu".to_string(), r"C:\temp\ubuntu.tar".to_string()]);
+    }
+
+    #[test]
+    fn image_import_command_is_real_for_this_dev_machines_wsl() {
+        let (program, args) = image_import_command("UbuntuCopy", Path::new(r"C:\wsl\ubuntu-copy"), Path::new(r"C:\temp\ubuntu.tar")).expect("wsl.exe is really on this machine's PATH");
+        assert_eq!(program, "wsl");
+        assert_eq!(args, vec!["--import".to_string(), "UbuntuCopy".to_string(), r"C:\wsl\ubuntu-copy".to_string(), r"C:\temp\ubuntu.tar".to_string()]);
     }
 
     #[test]
