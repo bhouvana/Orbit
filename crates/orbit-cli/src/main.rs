@@ -82,10 +82,21 @@ fn main() {
             let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(200);
             send(RequestBody::Diagnose { limit, workspace: args.next() })
         }
+        Some("build") => {
+            let cwd = args.next();
+            let mut command_args: Vec<String> = args.collect();
+            if command_args.first().map(String::as_str) == Some("--") {
+                command_args.remove(0);
+            }
+            match cwd {
+                Some(cwd) if !command_args.is_empty() => build(cwd, command_args),
+                _ => Err("usage: orbit build <cwd> -- <command> [args...]".to_string()),
+            }
+        }
         Some(other) => Err(format!(
-            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | env <path> | services [workspace-path] | snapshot <create|list|show|diff|reproduce|image> | events [limit] [workspace-path] | diagnose [limit] [workspace-path]"
+            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | env <path> | services [workspace-path] | snapshot <create|list|show|diff|reproduce|image> | events [limit] [workspace-path] | diagnose [limit] [workspace-path] | build <cwd> -- <command> [args...]"
         )),
-        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|env <path>|services [workspace-path]|snapshot <create|list|show|diff|reproduce|image>|events [limit] [workspace-path]|diagnose [limit] [workspace-path]>".to_string()),
+        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|env <path>|services [workspace-path]|snapshot <create|list|show|diff|reproduce|image>|events [limit] [workspace-path]|diagnose [limit] [workspace-path]|build <cwd> -- <command> [args...]>".to_string()),
     };
 
     if let Err(message) = result {
@@ -234,6 +245,52 @@ fn run_command(cmd: &[String]) {
     }
 }
 
+/// `orbit build <cwd> -- <command> [args...]`. The one place besides
+/// `reproduce`/`image` this CLI spawns a process on the developer's
+/// behalf, and the *only* one that isn't itself the point (here, the
+/// user's own build command is the point — Orbit spawns it, waits for it,
+/// and reports on what happened during it). Orbit never chooses this
+/// command (see `docs/adr/016-build-intelligence.md`); it only launches
+/// exactly what was asked, `Command::new` + `args`, never a shell.
+fn build(cwd: String, command_args: Vec<String>) -> Result<(), String> {
+    let program = &command_args[0];
+    let mut child = std::process::Command::new(program)
+        .args(&command_args[1..])
+        .current_dir(&cwd)
+        .spawn()
+        .map_err(|e| format!("cannot start '{program}': {e}"))?;
+    let root_pid = child.id();
+
+    let tracking = match request(RequestBody::BuildStart { root_pid })? {
+        ResponseBody::BuildStarted { tracking } => tracking,
+        ResponseBody::Error { message } => {
+            eprintln!("orbit-core error: {message}");
+            false
+        }
+        other => return Err(format!("unexpected response: {other:?}")),
+    };
+    println!("started '{program}' (pid {root_pid}); process-tree tracking: {}", if tracking { "active" } else { "unavailable (not running elevated)" });
+
+    // Measured here, not by Core — the CLI's own wall clock around
+    // spawn/wait is real span data with no clock-sync question, and needs
+    // no elevation at all. The first real build-duration number this
+    // project has ever produced (docs/adr/016-build-intelligence.md).
+    let start = std::time::Instant::now();
+    let status = child.wait().map_err(|e| format!("failed waiting for '{program}': {e}"))?;
+    let elapsed = start.elapsed();
+    println!("finished in {:.2}s — exit status: {status}", elapsed.as_secs_f64());
+
+    match request(RequestBody::BuildReport { root_pid })? {
+        ResponseBody::BuildReported { explanation, tracked_pid_count, elevated } => {
+            println!("tracked {tracked_pid_count} process(es) (elevated={elevated})");
+            print_explanation(&explanation);
+        }
+        ResponseBody::Error { message } => eprintln!("orbit-core error: {message}"),
+        other => return Err(format!("unexpected response: {other:?}")),
+    }
+    Ok(())
+}
+
 fn print(body: ResponseBody) {
     match body {
         ResponseBody::Pong { pid, version } => println!("pong from orbit-core (pid {pid}, v{version})"),
@@ -352,6 +409,11 @@ fn print(body: ResponseBody) {
             print_list("services removed", &diff.services_removed);
         }
         ResponseBody::Diagnosis { explanation } => print_explanation(&explanation),
+        ResponseBody::BuildStarted { tracking } => println!("tracking: {tracking}"),
+        ResponseBody::BuildReported { explanation, tracked_pid_count, elevated } => {
+            println!("tracked {tracked_pid_count} process(es) (elevated={elevated})");
+            print_explanation(&explanation);
+        }
         ResponseBody::Events { events, stats } => {
             println!("events: received={} dropped={} buffered={}/{}", stats.received, stats.dropped, stats.buffered, stats.capacity);
             if stats.dropped > 0 {
