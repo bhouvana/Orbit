@@ -468,18 +468,30 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             },
             Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
         },
-        RequestBody::SnapshotImageExportPlan { path, out_file } => match Path::new(&path).canonicalize() {
-            Ok(canonical) => {
-                let distro = orbit_workspace::wsl_distro_of(&canonical);
-                let command = distro.as_deref().and_then(|d| orbit_snapshot::image_export_command(d, Path::new(&out_file)));
-                bus.emit("snapshot.image_export_plan", None, Some(canonical.display().to_string()), Some(format!("distro={distro:?}")));
-                Response::new(ResponseBody::SnapshotImageExportPlan {
-                    distro,
-                    command: command.map(|(program, args)| std::iter::once(program).chain(args).collect()),
-                })
+        RequestBody::SnapshotImageExportPlan { path, out_file } => {
+            // Real bug, caught by running the actual binary against a real
+            // WSL distro (docs/adr/010-environment-reproduction.md's GEN
+            // 11 continuation): `canonicalize()` rewrites a `\\wsl$\...`
+            // UNC path into Windows's verbatim form
+            // (`\\?\UNC\wsl$\Ubuntu\...`), which `wsl_distro_of`'s
+            // `\\wsl$\`/`\\wsl.localhost\` prefix check doesn't recognize —
+            // canonicalizing *before* checking silently broke detection
+            // for every WSL-hosted workspace. Fix: check the distro
+            // against the path exactly as given; canonicalize separately,
+            // only to validate the path actually resolves.
+            let distro = orbit_workspace::wsl_distro_of(Path::new(&path));
+            match Path::new(&path).canonicalize() {
+                Ok(_) => {
+                    let command = distro.as_deref().and_then(|d| orbit_snapshot::image_export_command(d, Path::new(&out_file)));
+                    bus.emit("snapshot.image_export_plan", None, Some(path.clone()), Some(format!("distro={distro:?}")));
+                    Response::new(ResponseBody::SnapshotImageExportPlan {
+                        distro,
+                        command: command.map(|(program, args)| std::iter::once(program).chain(args).collect()),
+                    })
+                }
+                Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
             }
-            Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
-        },
+        }
         RequestBody::SnapshotImageImportPlan { in_file, distro_name, install_location } => {
             let command = orbit_snapshot::image_import_command(&distro_name, Path::new(&install_location), Path::new(&in_file));
             bus.emit("snapshot.image_import_plan", None, None, Some(format!("distro={distro_name}")));

@@ -519,6 +519,34 @@ fn snapshot_reproduce_plan_for_an_unknown_id_is_an_error_response_not_a_crash() 
 }
 
 #[test]
+fn snapshot_image_export_plan_detects_a_real_wsl_distro_over_ipc() {
+    // Regression test for a real bug caught by running the actual binary
+    // against this dev machine's real Ubuntu WSL distro (see ADR-010's
+    // GEN 11 continuation): the handler used to canonicalize() the path
+    // *before* checking wsl_distro_of, and canonicalize() rewrites
+    // \\wsl$\Ubuntu\... into Windows's verbatim UNC form
+    // (\\?\UNC\wsl$\Ubuntu\...), which the \\wsl$\ prefix check doesn't
+    // recognize — silently breaking detection for every WSL-hosted
+    // workspace. Real distro, real path, not a fixture.
+    let name = unique_pipe_name("image-export-real-wsl");
+    start_server(name.clone());
+
+    let resp = roundtrip(
+        &name,
+        Request::new(RequestBody::SnapshotImageExportPlan { path: r"\\wsl$\Ubuntu\".to_string(), out_file: r"D:\WSL\test-export.tar".to_string() }),
+    );
+
+    match resp.body {
+        ResponseBody::SnapshotImageExportPlan { distro, command } => {
+            assert_eq!(distro.as_deref(), Some("Ubuntu"), "a real WSL-hosted path must resolve its real distro name");
+            let cmd = command.expect("wsl.exe is really on this machine's PATH");
+            assert_eq!(cmd, vec!["wsl".to_string(), "--export".to_string(), "Ubuntu".to_string(), r"D:\WSL\test-export.tar".to_string()]);
+        }
+        other => panic!("expected SnapshotImageExportPlan, got {other:?}"),
+    }
+}
+
+#[test]
 fn snapshot_image_export_plan_reports_no_distro_for_an_ordinary_windows_workspace() {
     let name = unique_pipe_name("image-export-none");
     start_server(name.clone());
