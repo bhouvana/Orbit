@@ -15,7 +15,7 @@ Format: [`000-template.md`](000-template.md). An ADR is written **after** the de
 | 009 | [Snapshot model](009-snapshot-model.md) | GEN 10 | accepted |
 | 010 | [Environment reproduction](010-environment-reproduction.md) | GEN 11 | accepted |
 | 011 | [Telemetry retention policy](011-telemetry-retention-policy.md) | GEN 4 / revisited GEN 10 | accepted |
-| 012 | Security boundary hardening | GEN 17 | not written — builds on `../threat-model.md` |
+| 012 | Security boundary hardening | GEN 17 | superseded by [020](020-security-hardening.md) |
 | 015 | [Diagnostic Engine](015-diagnostic-engine.md) | GEN 12 | accepted |
 | 016 | [Build Intelligence](016-build-intelligence.md) | GEN 13 | accepted |
 | 017 | [Performance Lab](017-performance-lab.md) | GEN 14 | accepted |
@@ -23,5 +23,6 @@ Format: [`000-template.md`](000-template.md). An ADR is written **after** the de
 | 014 | [Environment Engine](014-environment-engine.md) | GEN 9 | accepted |
 | 018 | [Workspace Time Travel](018-workspace-time-travel.md) | GEN 15 | accepted |
 | 019 | [Failure and Recovery](019-failure-and-recovery.md) | GEN 16 | accepted |
+| 020 | [Security Hardening](020-security-hardening.md) | GEN 17 | accepted |
 
 This table grows as generations reveal decisions GEN 0 couldn't anticipate — it's a living backlog, not a fixed spec.
