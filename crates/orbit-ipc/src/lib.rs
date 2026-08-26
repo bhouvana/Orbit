@@ -93,6 +93,10 @@ pub enum RequestBody {
     /// new distro — a standalone operation, no workspace path needed.
     /// Read-only, computes only.
     SnapshotImageImportPlan { in_file: String, distro_name: String, install_location: String },
+    /// Resource attribution, timeline reconstruction, and rate-based
+    /// anomaly detection over recent events (GEN 12) — same `workspace`/
+    /// `limit` semantics as `Events`, reusing its exact filter.
+    Diagnose { workspace: Option<String>, limit: usize },
 }
 
 /// Wire form of `orbit_workspace::Component`. `orbit-ipc` intentionally does
@@ -246,6 +250,37 @@ pub struct SnapshotDiffInfo {
     pub services_removed: Vec<String>,
 }
 
+/// Wire forms of `orbit_diagnostics`'s types (GEN 12). `orbit-ipc` doesn't
+/// depend on `orbit-diagnostics`, same boundary every other `*Info` type
+/// here already follows.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ExplanationInfo {
+    pub workspace: Option<String>,
+    pub total_events: u64,
+    pub window_start_ms: Option<u64>,
+    pub window_end_ms: Option<u64>,
+    /// Category -> count, sorted desc.
+    pub by_category: Vec<(String, u64)>,
+    /// Sorted by `event_count` desc — the busiest process first.
+    pub by_pid: Vec<PidActivityInfo>,
+    /// Human-readable descriptions — a real, evidenced observation about
+    /// volume, never a claim about cause (directive §16).
+    pub anomalies: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PidActivityInfo {
+    pub pid: u32,
+    /// Best-effort, from a live process snapshot — `None` for a pid
+    /// that's since exited, same "cosmetic, not load-bearing" contract as
+    /// every other best-effort name lookup in this codebase.
+    pub process_name: Option<String>,
+    pub event_count: u64,
+    pub first_seen_ms: u64,
+    pub last_seen_ms: u64,
+    pub by_category: Vec<(String, u64)>,
+}
+
 /// Wire form of `orbit_events::BusStats`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BusStatsInfo {
@@ -320,6 +355,7 @@ pub enum ResponseBody {
     /// wasn't found on `PATH`.
     SnapshotImageExportPlan { distro: Option<String>, command: Option<Vec<String>> },
     SnapshotImageImportPlan { command: Option<Vec<String>> },
+    Diagnosis { explanation: ExplanationInfo },
     /// The request was well-formed but couldn't be satisfied, or was
     /// malformed/unsupported-version. Never a crash, always this instead.
     Error { message: String },
