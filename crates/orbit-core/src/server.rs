@@ -468,6 +468,23 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             },
             Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
         },
+        RequestBody::SnapshotImageExportPlan { path, out_file } => match Path::new(&path).canonicalize() {
+            Ok(canonical) => {
+                let distro = orbit_workspace::wsl_distro_of(&canonical);
+                let command = distro.as_deref().and_then(|d| orbit_snapshot::image_export_command(d, Path::new(&out_file)));
+                bus.emit("snapshot.image_export_plan", None, Some(canonical.display().to_string()), Some(format!("distro={distro:?}")));
+                Response::new(ResponseBody::SnapshotImageExportPlan {
+                    distro,
+                    command: command.map(|(program, args)| std::iter::once(program).chain(args).collect()),
+                })
+            }
+            Err(e) => Response::error(format!("cannot resolve workspace at '{path}': {e}")),
+        },
+        RequestBody::SnapshotImageImportPlan { in_file, distro_name, install_location } => {
+            let command = orbit_snapshot::image_import_command(&distro_name, Path::new(&install_location), Path::new(&in_file));
+            bus.emit("snapshot.image_import_plan", None, None, Some(format!("distro={distro_name}")));
+            Response::new(ResponseBody::SnapshotImageImportPlan { command: command.map(|(program, args)| std::iter::once(program).chain(args).collect()) })
+        }
         RequestBody::Events { limit, workspace } => {
             // GEN 8 correlation (ADR-013), extended: same pid-set cross-
             // reference `ProcessList`/`NetConnections` use for currently-
