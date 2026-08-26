@@ -784,3 +784,56 @@ fn unsupported_protocol_version_gets_an_error_response() {
 
     assert!(matches!(resp.body, ResponseBody::Error { .. }));
 }
+
+// --- GEN 17: Security Hardening ---
+
+#[test]
+fn a_request_line_exceeding_the_size_limit_is_rejected_not_hung_or_crashed() {
+    // Real oversized input (directive §29, `docs/threat-model.md`'s IPC
+    // "Denial of service" row: "Bound message size"): more bytes than
+    // `MAX_MESSAGE_BYTES`, deliberately never terminated with a newline.
+    let name = unique_pipe_name("oversized");
+    start_server(name.clone());
+
+    let mut conn = connect(&name);
+    let garbage = vec![b'x'; orbit_ipc::MAX_MESSAGE_BYTES + 1024];
+    conn.write_all(&garbage).unwrap();
+    let mut reader = BufReader::new(conn);
+    let resp: Response = read_message(&mut reader).unwrap().expect("the server must respond, not silently drop the connection");
+    assert!(matches!(resp.body, ResponseBody::Error { .. }), "an oversized request must be rejected with an Error response");
+
+    let ping = roundtrip(&name, Request::new(RequestBody::Ping));
+    assert!(matches!(ping.body, ResponseBody::Pong { .. }), "the server must keep serving after rejecting an oversized request");
+}
+
+#[test]
+fn a_batch_of_malformed_inputs_never_crashes_the_server() {
+    // Real IPC fuzz pass (directive §37/§29) — a deliberately hostile fixed
+    // set of byte sequences, not a formal fuzzer (this project's own
+    // "stdlib first" preference, applied to a security-testing pass rather
+    // than a code-generation one). Every case just needs to not take the
+    // server down; the final real `Ping` is the actual assertion.
+    let name = unique_pipe_name("fuzz");
+    start_server(name.clone());
+
+    let cases: Vec<Vec<u8>> = vec![
+        b"\n".to_vec(),                                                          // empty line
+        b"{}\n".to_vec(),                                                        // valid JSON, wrong shape
+        b"null\n".to_vec(),
+        b"[1,2,3]\n".to_vec(),
+        vec![0xFFu8, 0xFEu8, 0x00u8, b'\n'],                                      // invalid UTF-8
+        b"{\"version\":1,\"body\":\"Ping\"".repeat(50),                          // truncated, no closing brace or newline
+        b"\x00\x01\x02\x03\x04\x05\n".to_vec(),                                  // raw control bytes
+        b"{{{{{{{{{{{{{{{{{{{{\n".to_vec(),                                       // unbalanced braces
+        vec![b'a'; 500_000],                                                      // large-but-under-the-limit, no newline
+    ];
+
+    for case in cases {
+        let mut conn = connect(&name);
+        let _ = conn.write_all(&case); // a write failure here is not this test's concern
+    }
+
+    // The server must still be alive and correctly serving after the whole batch.
+    let resp = roundtrip(&name, Request::new(RequestBody::Ping));
+    assert!(matches!(resp.body, ResponseBody::Pong { .. }));
+}
