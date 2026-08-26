@@ -18,6 +18,7 @@ orbit-process = { path = "../orbit-process" }
 orbit-events = { path = "../orbit-events" }
 orbit-etw = { path = "../orbit-etw" }
 orbit-snapshot = { path = "../orbit-snapshot" }
+orbit-diagnostics = { path = "../orbit-diagnostics" }
 interprocess = "2"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"

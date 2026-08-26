@@ -92,6 +92,26 @@ fn pid_belongs_to_workspace(pid: u32, live_pids: &std::collections::HashSet<u32>
     pid_history.lock().unwrap().image_path(pid).is_some_and(|img| orbit_process::path_is_under(img, Path::new(workspace_root)))
 }
 
+/// The up-to-`limit` most recent real (not yet wire-converted) events in
+/// scope for `workspace` — GEN 8's exact pid-set/`PidHistory` cross-
+/// reference, extracted here (GEN 12) so `Events` and the new `Diagnose`
+/// request share one filter instead of two copies of the same logic.
+fn filtered_events(state: &ServerState, limit: usize, workspace: &Option<String>) -> Vec<orbit_events::Event> {
+    let live_pids: Option<std::collections::HashSet<u32>> = workspace.as_deref().map(|path| {
+        orbit_process::snapshot().map(|graph| graph.for_workspace(Path::new(path)).iter().map(|p| p.pid).collect()).unwrap_or_default()
+    });
+    state
+        .bus
+        .recent(limit)
+        .into_iter()
+        .filter(|e| match (workspace, e.pid) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(path), Some(pid)) => pid_belongs_to_workspace(pid, live_pids.as_ref().unwrap(), &state.pid_history, path),
+        })
+        .collect()
+}
+
 /// Run the IPC server on `pipe_name`. Blocks forever, accepting connections
 /// one at a time, until the process is killed.
 pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
@@ -498,28 +518,7 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
             Response::new(ResponseBody::SnapshotImageImportPlan { command: command.map(|(program, args)| std::iter::once(program).chain(args).collect()) })
         }
         RequestBody::Events { limit, workspace } => {
-            // GEN 8 correlation (ADR-013), extended: same pid-set cross-
-            // reference `ProcessList`/`NetConnections` use for currently-
-            // running processes, plus `pid_history` (this file) for a pid
-            // that's since exited — a live snapshot alone can never find
-            // those, confirmed by real elevated evidence, not theoretical.
-            // An event with no `pid` (e.g. `ipc.ping`) is about Core itself,
-            // not a workspace's process — excluded when a filter is active.
-            let live_pids: Option<std::collections::HashSet<u32>> = workspace.as_deref().map(|path| {
-                orbit_process::snapshot()
-                    .map(|graph| graph.for_workspace(Path::new(path)).iter().map(|p| p.pid).collect())
-                    .unwrap_or_default()
-            });
-            let events = bus
-                .recent(limit)
-                .into_iter()
-                .filter(|e| match (&workspace, e.pid) {
-                    (None, _) => true,
-                    (Some(_), None) => false,
-                    (Some(path), Some(pid)) => pid_belongs_to_workspace(pid, live_pids.as_ref().unwrap(), &state.pid_history, path),
-                })
-                .map(|e| to_event_info(e, workspace.as_deref()))
-                .collect();
+            let events = filtered_events(state, limit, &workspace).into_iter().map(|e| to_event_info(e, workspace.as_deref())).collect();
             let stats = bus.stats();
             // Recorded *after* reading, so this query never sees the event
             // it itself generates — a later query sees it instead.
@@ -534,6 +533,18 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                 },
             })
         }
+        RequestBody::Diagnose { workspace, limit } => {
+            let events = filtered_events(state, limit, &workspace);
+            let explanation = orbit_diagnostics::explain(&events, workspace.clone());
+            // Best-effort process-name labeling, cosmetic not load-bearing
+            // (same "None for an exited pid" contract as everywhere else
+            // that resolves a pid to a name) — one extra Toolhelp
+            // snapshot, same mechanism `Services` already uses.
+            let names: std::collections::HashMap<u32, String> =
+                orbit_process::snapshot().map(|g| g.processes.into_iter().map(|p| (p.pid, p.name)).collect()).unwrap_or_default();
+            bus.emit("diagnostics.explain", None, workspace.clone(), Some(format!("{} events, {} anomalies", explanation.total_events, explanation.anomalies.len())));
+            Response::new(ResponseBody::Diagnosis { explanation: to_explanation_info(explanation, &names) })
+        }
     }
 }
 
@@ -546,9 +557,36 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
 /// a producer already set — `workspace.discover` etc., GEN 4) leaves
 /// `e.workspace` as recorded.
 fn to_event_info(e: orbit_events::Event, matched_workspace: Option<&str>) -> orbit_ipc::EventInfo {
-    let timestamp_ms = e.timestamp.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let timestamp_ms = to_millis(e.timestamp);
     let workspace = e.workspace.or_else(|| matched_workspace.map(str::to_string));
     orbit_ipc::EventInfo { id: e.id, timestamp_ms, operation: e.operation, pid: e.pid, workspace, detail: e.detail }
+}
+
+fn to_millis(t: std::time::SystemTime) -> u64 {
+    t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn to_explanation_info(e: orbit_diagnostics::Explanation, names: &std::collections::HashMap<u32, String>) -> orbit_ipc::ExplanationInfo {
+    orbit_ipc::ExplanationInfo {
+        workspace: e.workspace,
+        total_events: e.total_events,
+        window_start_ms: e.window_start.map(to_millis),
+        window_end_ms: e.window_end.map(to_millis),
+        by_category: e.by_category,
+        by_pid: e
+            .by_pid
+            .into_iter()
+            .map(|p| orbit_ipc::PidActivityInfo {
+                pid: p.pid,
+                process_name: names.get(&p.pid).cloned(),
+                event_count: p.event_count,
+                first_seen_ms: to_millis(p.first_seen),
+                last_seen_ms: to_millis(p.last_seen),
+                by_category: p.by_category,
+            })
+            .collect(),
+        anomalies: e.anomalies.into_iter().map(|a| a.description).collect(),
+    }
 }
 
 fn to_snapshot_info(s: orbit_snapshot::Snapshot) -> orbit_ipc::SnapshotInfo {
