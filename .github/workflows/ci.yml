@@ -1,0 +1,38 @@
+name: CI
+
+# Windows-only on purpose, not an oversight: orbit-etw/orbit-process/orbit-tray
+# depend directly on the `windows` crate and real Win32/ETW APIs (Toolhelp,
+# GetProcessTimes, named pipes, ferrisetw). None of this compiles on
+# ubuntu-latest or macos-latest, and pretending otherwise with a
+# stub/mock build would test nothing real — see CLAUDE.md's Honesty Rule.
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+jobs:
+  build-test-lint:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable, clippy + rustfmt)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo build --workspace
+        run: cargo build --workspace --all-targets --verbose
+
+      - name: cargo test --workspace
+        run: cargo test --workspace --verbose
+
+      - name: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo fmt --check
+        run: cargo fmt --check

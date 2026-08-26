@@ -6,9 +6,9 @@
 an explicit CLI ↔ Core IPC boundary, and a research discipline that treats every
 generation as a hypothesis to verify against a real machine, not a feature to ship.**
 
+[![CI](https://github.com/bhouvana/Orbit/actions/workflows/ci.yml/badge.svg)](https://github.com/bhouvana/Orbit/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/platform-Windows-0078d6?style=flat-square)
 ![Rust](https://img.shields.io/badge/Rust-2021%20edition-dea584?style=flat-square)
-![Build](https://img.shields.io/badge/cargo%20build-clean-1f8f6e?style=flat-square)
 ![Tests](https://img.shields.io/badge/tests-136%20passing-1f8f6e?style=flat-square)
 ![ADRs](https://img.shields.io/badge/design%20decisions-32%20ADRs-b5790c?style=flat-square)
 ![Version](https://img.shields.io/badge/version-0.1.0-b5790c?style=flat-square)
