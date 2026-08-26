@@ -10,3 +10,5 @@ path = "src/main.rs"
 [dependencies]
 orbit-ipc = { path = "../orbit-ipc" }
 interprocess = "2"
+# GEN 19: --json output mode serializes ResponseBody directly.
+serde_json = "1"

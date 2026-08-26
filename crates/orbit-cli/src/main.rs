@@ -6,47 +6,82 @@ use interprocess::local_socket::{traits::Stream as _, GenericNamespaced, Stream,
 use orbit_ipc::{read_message, write_message, Request, RequestBody, Response, ResponseBody};
 use std::io::BufReader;
 
+/// GEN 19 (directive §32, "CLI... downstream of the system, but the
+/// existing one gets polished first — every other GEN 19 surface either
+/// shells out to it (the VS Code extension) or reads the same status this
+/// prints (the tray)"). Real usage text, always available — not just the
+/// error message a bad invocation happened to produce.
+const USAGE: &str = "usage: orbit [--json] <command> [args...]\n\n\
+commands:\n  \
+  ping\n  \
+  status\n  \
+  workspace <path>\n  \
+  discover <path>\n  \
+  ps [workspace-path]\n  \
+  net [workspace-path]\n  \
+  env <path>\n  \
+  services [workspace-path]\n  \
+  snapshot <create|list|show|diff|history|reproduce|image> ...\n  \
+  events [limit] [workspace-path]\n  \
+  diagnose [limit] [workspace-path]\n  \
+  build <cwd> -- <command> [args...]\n  \
+  terminal install\n\n\
+flags:\n  \
+  --json       print the raw response as JSON instead of formatted text\n  \
+  --help, -h   print this message";
+
 fn main() {
-    let mut args = std::env::args().skip(1);
+    // GEN 19: `--json` can appear anywhere in the argument list (a global
+    // flag, not positional) — pulled out before the existing positional
+    // parsing below, which is otherwise unchanged.
+    let mut raw: Vec<String> = std::env::args().skip(1).collect();
+    let json = if let Some(pos) = raw.iter().position(|a| a == "--json") { raw.remove(pos); true } else { false };
+
+    let mut args = raw.into_iter();
     let command = args.next();
 
+    if matches!(command.as_deref(), Some("--help") | Some("-h") | Some("help") | None) {
+        println!("{USAGE}");
+        std::process::exit(if command.is_none() { 1 } else { 0 });
+    }
+
     let result = match command.as_deref() {
-        Some("ping") => send(RequestBody::Ping),
-        Some("status") => send(RequestBody::Status),
+        Some("ping") => send(RequestBody::Ping, json),
+        Some("status") => send(RequestBody::Status, json),
         Some("workspace") => match args.next() {
-            Some(path) => send(RequestBody::WorkspaceId { path }),
+            Some(path) => send(RequestBody::WorkspaceId { path }, json),
             None => Err("usage: orbit workspace <path>".to_string()),
         },
         Some("discover") => match args.next() {
-            Some(path) => send(RequestBody::WorkspaceDiscover { path }),
+            Some(path) => send(RequestBody::WorkspaceDiscover { path }, json),
             None => Err("usage: orbit discover <path>".to_string()),
         },
-        Some("ps") => send(RequestBody::ProcessList { workspace: args.next() }),
-        Some("net") => send(RequestBody::NetConnections { workspace: args.next() }),
+        Some("ps") => send(RequestBody::ProcessList { workspace: args.next() }, json),
+        Some("net") => send(RequestBody::NetConnections { workspace: args.next() }, json),
         Some("env") => match args.next() {
-            Some(path) => send(RequestBody::Environment { path }),
+            Some(path) => send(RequestBody::Environment { path }, json),
             None => Err("usage: orbit env <path>".to_string()),
         },
-        Some("services") => send(RequestBody::Services { workspace: args.next() }),
+        Some("services") => send(RequestBody::Services { workspace: args.next() }, json),
         Some("snapshot") => match args.next().as_deref() {
             Some("create") => match args.next() {
-                Some(path) => send(RequestBody::SnapshotCreate { path }),
+                Some(path) => send(RequestBody::SnapshotCreate { path }, json),
                 None => Err("usage: orbit snapshot create <path>".to_string()),
             },
             Some("list") => match args.next() {
-                Some(path) => send(RequestBody::SnapshotList { path }),
+                Some(path) => send(RequestBody::SnapshotList { path }, json),
                 None => Err("usage: orbit snapshot list <path>".to_string()),
             },
             Some("show") => match (args.next(), args.next()) {
-                (Some(path), Some(id)) => send(RequestBody::SnapshotShow { path, id }),
+                (Some(path), Some(id)) => send(RequestBody::SnapshotShow { path, id }, json),
                 _ => Err("usage: orbit snapshot show <path> <id>".to_string()),
             },
             Some("diff") => match (args.next(), args.next(), args.next()) {
-                (Some(path), Some(id_a), Some(id_b)) => send(RequestBody::SnapshotDiff { path, id_a, id_b }),
+                (Some(path), Some(id_a), Some(id_b)) => send(RequestBody::SnapshotDiff { path, id_a, id_b }, json),
                 _ => Err("usage: orbit snapshot diff <path> <id1> <id2>".to_string()),
             },
             Some("history") => match args.next() {
-                Some(path) => send(RequestBody::SnapshotHistory { path }),
+                Some(path) => send(RequestBody::SnapshotHistory { path }, json),
                 None => Err("usage: orbit snapshot history <path>".to_string()),
             },
             Some("reproduce") => match (args.next(), args.next()) {
@@ -80,11 +115,11 @@ fn main() {
         },
         Some("events") => {
             let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(20);
-            send(RequestBody::Events { limit, workspace: args.next() })
+            send(RequestBody::Events { limit, workspace: args.next() }, json)
         }
         Some("diagnose") => {
             let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(200);
-            send(RequestBody::Diagnose { limit, workspace: args.next() })
+            send(RequestBody::Diagnose { limit, workspace: args.next() }, json)
         }
         Some("build") => {
             let cwd = args.next();
@@ -97,10 +132,14 @@ fn main() {
                 _ => Err("usage: orbit build <cwd> -- <command> [args...]".to_string()),
             }
         }
-        Some(other) => Err(format!(
-            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | env <path> | services [workspace-path] | snapshot <create|list|show|diff|history|reproduce|image> | events [limit] [workspace-path] | diagnose [limit] [workspace-path] | build <cwd> -- <command> [args...]"
-        )),
-        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|env <path>|services [workspace-path]|snapshot <create|list|show|diff|history|reproduce|image>|events [limit] [workspace-path]|diagnose [limit] [workspace-path]|build <cwd> -- <command> [args...]>".to_string()),
+        Some("terminal") => match args.next().as_deref() {
+            Some("install") => terminal_install(),
+            _ => Err("usage: orbit terminal install".to_string()),
+        },
+        Some(other) => Err(format!("unknown command '{other}'. Run 'orbit --help' for the full command list.")),
+        // Unreachable: `command == None` is handled by the early `--help`
+        // check above, before this match ever runs.
+        None => unreachable!("None is handled before this match"),
     };
 
     if let Err(message) = result {
@@ -109,8 +148,16 @@ fn main() {
     }
 }
 
-fn send(body: RequestBody) -> Result<(), String> {
-    print(request(body)?);
+fn send(body: RequestBody, json: bool) -> Result<(), String> {
+    let resp = request(body)?;
+    if json {
+        // Raw ResponseBody as JSON — real, useful on its own for scripting,
+        // and what the GEN 19 VS Code extension consumes instead of a
+        // second wire-protocol implementation in TypeScript.
+        println!("{}", serde_json::to_string(&resp).map_err(|e| e.to_string())?);
+    } else {
+        print(resp);
+    }
     Ok(())
 }
 
@@ -488,6 +535,42 @@ fn print_snapshot(s: &orbit_ipc::SnapshotInfo) {
     for (name, hash) in &s.lockfiles {
         println!("  lockfile {name} {hash}");
     }
+}
+
+/// `orbit terminal install` (GEN 19, directive §32's "Terminal integration").
+/// Writes a real Windows Terminal *dynamic profile fragment* — Microsoft's
+/// own documented extension mechanism (not assumed: verified against
+/// Microsoft Learn's "JSON Fragment Extensions" page before writing this).
+/// A fragment is auto-detected from a well-known folder; no `settings.json`
+/// editing, no admin rights, nothing to uninstall beyond deleting the file.
+/// Per-user install path (`%LOCALAPPDATA%\Microsoft\Windows Terminal\
+/// Fragments\Orbit\profile.json`) — the "installed from the web" case
+/// Microsoft's docs describe, since Orbit isn't Store-packaged.
+fn terminal_install() -> Result<(), String> {
+    let local_app_data = std::env::var("LOCALAPPDATA").map_err(|_| "LOCALAPPDATA is not set".to_string())?;
+    let dir = std::path::Path::new(&local_app_data).join("Microsoft").join("Windows Terminal").join("Fragments").join("Orbit");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create '{}': {e}", dir.display()))?;
+
+    // A profile that opens a normal shell but shows Orbit's live status the
+    // instant the tab opens — real, useful on its own, not just decorative
+    // branding. No `icon` field: no bundled icon file to point at yet
+    // (Microsoft's docs support one via a file alongside this fragment,
+    // real future addition, not guessed at here).
+    let fragment = serde_json::json!({
+        "profiles": [
+            {
+                "name": "Orbit",
+                "commandline": "cmd.exe /K orbit status",
+            }
+        ]
+    });
+    let path = dir.join("profile.json");
+    let json = serde_json::to_string_pretty(&fragment).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| format!("cannot write '{}': {e}", path.display()))?;
+
+    println!("wrote {}", path.display());
+    println!("Windows Terminal picks up fragment files automatically — open a new tab's dropdown and look for \"Orbit\".");
+    Ok(())
 }
 
 fn print_diff(diff: &orbit_ipc::SnapshotDiffInfo) {
