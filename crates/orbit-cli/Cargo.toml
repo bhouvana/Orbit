@@ -12,3 +12,9 @@ orbit-ipc = { path = "../orbit-ipc" }
 interprocess = "2"
 # GEN 19: --json output mode serializes ResponseBody directly.
 serde_json = "1"
+# Post-roadmap: `orbit process kill`/`services stop` call TerminateProcess
+# directly from the CLI, never through Core — same confused-deputy
+# avoidance as `snapshot reproduce --apply` (ADR-010): Core may run
+# elevated (ETW), so a mutating action must run at the *caller's* real
+# privilege, not Core's.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading"] }

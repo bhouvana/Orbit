@@ -22,6 +22,8 @@ commands:\n  \
   ps [workspace-path]\n  \
   process tree [workspace-path]      parent/child process tree\n  \
   process inspect <pid>              full detail for one process\n  \
+  process kill <pid> [--yes]         terminate a process (prints what it would kill; --yes actually does it)\n  \
+  services stop <pid> [--yes]        same as process kill, service-oriented name\n  \
   memory [limit] [workspace-path]    processes sorted by working set, largest first\n  \
   cpu [limit] [workspace-path]       processes sorted by accumulated CPU time, largest first\n  \
   fs hotspots [workspace-path] [event-limit]   recent file create/delete events aggregated by path (elevated only)\n  \
@@ -73,7 +75,14 @@ fn main() {
                 Some(pid) => process_inspect(pid),
                 None => Err("usage: orbit process inspect <pid>".to_string()),
             },
-            _ => Err("usage: orbit process <tree|inspect> ...".to_string()),
+            Some("kill") => match args.next().and_then(|s| s.parse::<u32>().ok()) {
+                Some(pid) => {
+                    let confirmed = args.next().as_deref() == Some("--yes");
+                    process_kill(pid, confirmed)
+                }
+                None => Err("usage: orbit process kill <pid> [--yes]".to_string()),
+            },
+            _ => Err("usage: orbit process <tree|inspect|kill> ...".to_string()),
         },
         Some("memory") => {
             // Same [limit] [workspace-path] convention `events`/`diagnose`
@@ -117,6 +126,23 @@ fn main() {
                     _ => Err("usage: orbit services launch <cwd> -- <command> [args...]".to_string()),
                 }
             }
+            // A running service *is* a process from Orbit's own model —
+            // "stop" is the service-oriented name for the same real
+            // capability `process kill` exposes, not a second mechanism.
+            // `restart` is deliberately not built: Orbit has no real,
+            // non-guessed way to know what command would relaunch an
+            // arbitrary external process (the same "don't guess a
+            // canonical command" reasoning ADR-010/ADR-016 already used) —
+            // it only knows how to relaunch something *it* started via
+            // `services launch`/`build`, which the caller can already do
+            // by just running that command again.
+            Some(sub) if sub == "stop" => match args.next().and_then(|s| s.parse::<u32>().ok()) {
+                Some(pid) => {
+                    let confirmed = args.next().as_deref() == Some("--yes");
+                    process_kill(pid, confirmed)
+                }
+                None => Err("usage: orbit services stop <pid> [--yes]".to_string()),
+            },
             workspace => send(RequestBody::Services { workspace }, json),
         },
         Some("init") => match args.next() {
@@ -368,6 +394,71 @@ fn run_command(cmd: &[String]) {
 /// and reports on what happened during it). Orbit never chooses this
 /// command (see `docs/adr/016-build-intelligence.md`); it only launches
 /// exactly what was asked, `Command::new` + `args`, never a shell.
+/// `orbit process kill <pid> [--yes]` / `orbit services stop <pid> [--yes]`
+/// (post-roadmap; explicitly authorized by the user after being flagged as
+/// a real, mutating, safety-relevant capability — ADR-025's own "not built
+/// without separate confirmation"). Real safety guards, not cosmetic:
+///
+/// - **Dry-run by default.** Without `--yes`, this only ever looks up and
+///   prints what it *would* kill — the same "plan first" pattern
+///   `snapshot reproduce`/`--apply` already established (ADR-010).
+/// - **Refuses pid 0 and pid 4 unconditionally** — the System Idle Process
+///   and the System process, real well-known Windows pids, never a
+///   legitimate target.
+/// - **Refuses to kill this CLI's own pid**, and **refuses to kill
+///   Core's own pid** (resolved fresh via a real `Status` request, not
+///   assumed) — a process-kill tool that can kill the thing reporting its
+///   own result, or itself mid-operation, is a real, avoidable footgun.
+/// - **Executes `TerminateProcess` from the CLI itself, never through
+///   Core** — the same confused-deputy avoidance every other mutating
+///   Orbit operation already uses (ADR-010): Core may run elevated (ETW),
+///   so a process-kill must run at the *caller's* real privilege, not
+///   Core's. `PROCESS_TERMINATE` is the real, minimal access right
+///   `TerminateProcess` needs — verified against Microsoft's own "Process
+///   Security and Access Rights" reference before writing this, not
+///   assumed.
+fn process_kill(pid: u32, confirmed: bool) -> Result<(), String> {
+    if pid == 0 || pid == 4 {
+        return Err(format!("refusing to touch pid {pid} — a well-known Windows system process, never a real target"));
+    }
+    if pid == std::process::id() {
+        return Err("refusing to kill this CLI's own process".to_string());
+    }
+    if let Ok(ResponseBody::Status { pid: core_pid, .. }) = request(RequestBody::Status) {
+        if pid == core_pid {
+            return Err(format!("refusing to kill orbit-core.exe itself (pid {core_pid})"));
+        }
+    }
+
+    // Resolve what this pid actually is before doing anything — real
+    // evidence for the confirmation, not a bare number. Best-effort: Core
+    // being unreachable shouldn't block killing an unrelated process.
+    let target = match request(RequestBody::ProcessList { workspace: None }) {
+        Ok(ResponseBody::ProcessList { processes }) => processes.into_iter().find(|p| p.pid == pid),
+        _ => None,
+    };
+    match &target {
+        Some(p) => println!("target: pid={} name={} path={}", p.pid, p.name, p.image_path.as_deref().unwrap_or("?")),
+        None => println!("target: pid={pid} (not currently visible to this session — may have already exited, or belongs to another user)"),
+    }
+
+    if !confirmed {
+        println!("dry run only — pass --yes to actually terminate this process");
+        return Ok(());
+    }
+
+    unsafe {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+        let handle = OpenProcess(PROCESS_TERMINATE, false, pid).map_err(|e| format!("cannot open pid {pid}: {e}"))?;
+        let result = TerminateProcess(handle, 1);
+        let _ = CloseHandle(handle);
+        result.map_err(|e| format!("cannot terminate pid {pid}: {e}"))?;
+    }
+    println!("terminated pid {pid}");
+    Ok(())
+}
+
 fn build(cwd: String, command_args: Vec<String>) -> Result<(), String> {
     let program = &command_args[0];
     let mut child = std::process::Command::new(program)
