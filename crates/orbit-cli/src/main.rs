@@ -45,16 +45,26 @@ fn main() {
                 (Some(path), Some(id_a), Some(id_b)) => send(RequestBody::SnapshotDiff { path, id_a, id_b }),
                 _ => Err("usage: orbit snapshot diff <path> <id1> <id2>".to_string()),
             },
-            _ => Err("usage: orbit snapshot <create|list|show|diff> <path> [id ...]".to_string()),
+            Some("reproduce") => match (args.next(), args.next()) {
+                (Some(path), Some(id)) => {
+                    // `--apply` is the explicit, deliberate confirmation
+                    // (directive §42) — without it, this only ever prints
+                    // the plan, never runs anything.
+                    let apply = args.next().as_deref() == Some("--apply");
+                    reproduce(path, id, apply)
+                }
+                _ => Err("usage: orbit snapshot reproduce <path> <id> [--apply]".to_string()),
+            },
+            _ => Err("usage: orbit snapshot <create|list|show|diff|reproduce> <path> [id ...]".to_string()),
         },
         Some("events") => {
             let limit = args.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(20);
             send(RequestBody::Events { limit, workspace: args.next() })
         }
         Some(other) => Err(format!(
-            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | env <path> | services [workspace-path] | snapshot <create|list|show|diff> | events [limit] [workspace-path]"
+            "unknown command '{other}'. Try: ping | status | workspace <path> | discover <path> | ps [workspace-path] | net [workspace-path] | env <path> | services [workspace-path] | snapshot <create|list|show|diff|reproduce> | events [limit] [workspace-path]"
         )),
-        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|env <path>|services [workspace-path]|snapshot <create|list|show|diff>|events [limit] [workspace-path]>".to_string()),
+        None => Err("usage: orbit <ping|status|workspace <path>|discover <path>|ps [workspace-path]|net [workspace-path]|env <path>|services [workspace-path]|snapshot <create|list|show|diff|reproduce>|events [limit] [workspace-path]>".to_string()),
     };
 
     if let Err(message) = result {
@@ -64,6 +74,15 @@ fn main() {
 }
 
 fn send(body: RequestBody) -> Result<(), String> {
+    print(request(body)?);
+    Ok(())
+}
+
+/// The round trip alone, response body handed back uncooked — `send` wraps
+/// this with the default `print`; `reproduce` needs the structured
+/// `steps` to decide what to execute, not just print, so it calls this
+/// directly instead.
+fn request(body: RequestBody) -> Result<ResponseBody, String> {
     let name = orbit_ipc::PIPE_NAME
         .to_string()
         .to_ns_name::<GenericNamespaced>()
@@ -77,7 +96,55 @@ fn send(body: RequestBody) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "orbit-core closed the connection without responding".to_string())?;
 
-    print(resp.body);
+    Ok(resp.body)
+}
+
+/// `orbit snapshot reproduce <path> <id> [--apply]`. Fetches a read-only
+/// plan from Core (`orbit_snapshot::reproduction_plan` — computes,
+/// executes nothing), then — only with `--apply`, the explicit
+/// confirmation directive §42 asks for — runs each step's command itself,
+/// at whatever privilege this CLI invocation actually has. This is the
+/// one place in this codebase where the CLI mutates the developer's
+/// machine beyond `%LOCALAPPDATA%\Orbit\`; see ADR-010 for why execution
+/// belongs here and not in Core (Core may run elevated for ETW — running
+/// an install command there on behalf of an unelevated caller would be a
+/// confused deputy).
+fn reproduce(path: String, id: String, apply: bool) -> Result<(), String> {
+    let steps = match request(RequestBody::SnapshotReproducePlan { path, id })? {
+        ResponseBody::SnapshotReproducePlan { steps } => steps,
+        ResponseBody::Error { message } => {
+            eprintln!("orbit-core error: {message}");
+            std::process::exit(1);
+        }
+        other => return Err(format!("unexpected response: {other:?}")),
+    };
+
+    print_reproduction_steps(&steps);
+    if steps.is_empty() {
+        return Ok(());
+    }
+
+    if !apply {
+        println!("\nrun again with --apply to actually run the suggested command(s) above.");
+        return Ok(());
+    }
+
+    println!();
+    for step in &steps {
+        let Some(cmd) = &step.command else {
+            println!("skipping {}: no command available", step.kind);
+            continue;
+        };
+        println!("running: {}", cmd.join(" "));
+        // Never a shell (Command::new + args, not "cmd /C ..."): the
+        // version string in `cmd` is an argv element, not interpolated
+        // text, so there is no injection surface here.
+        match std::process::Command::new(&cmd[0]).args(&cmd[1..]).status() {
+            Ok(status) if status.success() => println!("  ok"),
+            Ok(status) => println!("  failed: {status}"),
+            Err(e) => println!("  could not run '{}': {e}", cmd[0]),
+        }
+    }
     Ok(())
 }
 
@@ -169,6 +236,7 @@ fn print(body: ResponseBody) {
             }
         }
         ResponseBody::SnapshotShown { snapshot } => print_snapshot(&snapshot),
+        ResponseBody::SnapshotReproducePlan { steps } => print_reproduction_steps(&steps),
         ResponseBody::SnapshotDiffed { diff } => {
             fn print_change(label: &str, change: &Option<(Option<String>, Option<String>)>) {
                 match change {
@@ -205,6 +273,20 @@ fn print(body: ResponseBody) {
         ResponseBody::Error { message } => {
             eprintln!("orbit-core error: {message}");
             std::process::exit(1);
+        }
+    }
+}
+
+fn print_reproduction_steps(steps: &[orbit_ipc::ReproductionStepInfo]) {
+    if steps.is_empty() {
+        println!("already matches the snapshot — nothing to reproduce.");
+        return;
+    }
+    for step in steps {
+        println!("{}: snapshot had {}, you have {}", step.kind, step.snapshot_version.as_deref().unwrap_or("-"), step.current_version.as_deref().unwrap_or("-"));
+        match &step.command {
+            Some(cmd) => println!("  suggested: {}", cmd.join(" ")),
+            None => println!("  (no known safe command for this ecosystem yet — reproduce manually)"),
         }
     }
 }
