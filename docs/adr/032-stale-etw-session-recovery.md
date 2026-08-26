@@ -95,3 +95,20 @@ Only handles this one specific collision (Orbit's own named sessions against
 themselves). A session name collision with some unrelated third-party tool that
 happens to register `OrbitProcessTrace` is not distinguished from Orbit's own stale
 session — vanishingly unlikely given the specific name, not impossible.
+
+**Real follow-up finding (GitHub Actions CI, same day):** self-heal can also fire
+between two *simultaneously legitimate* Orbit instances, not just a stale-vs-fresh
+pair. `orbit-core`'s own integration test suite starts a fresh in-thread `Core` per
+test and `cargo test` runs tests in parallel by default; on this project's own
+unelevated dev machine that never mattered (every ETW trace attempt fails immediately
+regardless of parallelism), but on an elevated CI runner, concurrent test threads'
+`Core` instances genuinely race for the same global session name, and self-heal will
+correctly-by-design stop one still-running test's session to satisfy another. Not a bug
+in this ADR's own logic — a real architectural fact (ETW session names are process-wide
+globals; this test suite's "one Core per test" model assumed independence that only
+held while ETW never actually engaged) surfaced for the first time by running
+elevated in CI. Worked around at the test level (assert self-consistency against each
+instance's own reported state, not a predicted or hardcoded one — see the CI commit
+history around `etw_traces_unavailable_without_elevation_are_reported_not_a_crash`),
+not fixed at the architectural level (serializing ETW-touching tests) — a real, still-
+open, correctly-scoped-out follow-up if this proves flaky again.
