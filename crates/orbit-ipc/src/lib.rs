@@ -71,6 +71,14 @@ pub enum RequestBody {
     /// port — a join of `ProcessList`/`NetConnections`, not a new
     /// mechanism (GEN 9). Same `workspace` semantics as `ProcessList`.
     Services { workspace: Option<String> },
+    /// Capture and persist a point-in-time snapshot of `path` (GEN 10).
+    SnapshotCreate { path: String },
+    /// List every snapshot id previously saved for `path`, oldest first.
+    SnapshotList { path: String },
+    /// Read one previously saved snapshot back.
+    SnapshotShow { path: String, id: String },
+    /// Compare two previously saved snapshots of the same workspace.
+    SnapshotDiff { path: String, id_a: String, id_b: String },
 }
 
 /// Wire form of `orbit_workspace::Component`. `orbit-ipc` intentionally does
@@ -155,6 +163,55 @@ pub struct ServiceInfo {
     pub local_port: u16,
 }
 
+/// Wire forms of `orbit_snapshot`'s types (GEN 10). `orbit-ipc` doesn't
+/// depend on `orbit-snapshot`, same boundary reasoning as every other
+/// `*Info` type here.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SnapshotInfo {
+    pub id: String,
+    pub taken_at_unix: u64,
+    pub workspace_root: String,
+    pub git_branch: Option<String>,
+    pub git_commit: Option<String>,
+    pub components: Vec<ComponentSnapshotInfo>,
+    pub processes: Vec<ProcessSnapshotInfo>,
+    pub services: Vec<ServiceSnapshotInfo>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ComponentSnapshotInfo {
+    pub kind: String,
+    pub declared_version: Option<String>,
+    pub actual_version: Option<String>,
+    pub package_manager: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ProcessSnapshotInfo {
+    pub pid: u32,
+    pub name: String,
+    pub image_path: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ServiceSnapshotInfo {
+    pub process_name: String,
+    pub protocol: String,
+    pub local_port: u16,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SnapshotDiffInfo {
+    pub git_branch: Option<(Option<String>, Option<String>)>,
+    pub git_commit: Option<(Option<String>, Option<String>)>,
+    pub components_added: Vec<String>,
+    pub components_removed: Vec<String>,
+    pub processes_added: Vec<String>,
+    pub processes_removed: Vec<String>,
+    pub services_added: Vec<String>,
+    pub services_removed: Vec<String>,
+}
+
 /// Wire form of `orbit_events::BusStats`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BusStatsInfo {
@@ -219,6 +276,10 @@ pub enum ResponseBody {
     NetConnections { connections: Vec<ConnectionInfo> },
     Environment { root: String, statuses: Vec<ToolchainStatusInfo> },
     Services { services: Vec<ServiceInfo> },
+    SnapshotCreated { snapshot: SnapshotInfo, path: String },
+    SnapshotList { ids: Vec<String> },
+    SnapshotShown { snapshot: SnapshotInfo },
+    SnapshotDiffed { diff: SnapshotDiffInfo },
     /// The request was well-formed but couldn't be satisfied, or was
     /// malformed/unsupported-version. Never a crash, always this instead.
     Error { message: String },
