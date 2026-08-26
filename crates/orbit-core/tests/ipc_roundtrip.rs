@@ -352,15 +352,22 @@ fn etw_traces_unavailable_without_elevation_are_reported_not_a_crash() {
     // elevation state doesn't predict a single test's outcome here — the
     // only assertion that's actually correct across every environment is
     // structural: the response is well-formed, not a specific boolean.
-    match resp.body {
-        ResponseBody::Status { cpu_time_ms, .. } => {
+    let (etw_process_active, etw_file_active, etw_network_active) = match resp.body {
+        ResponseBody::Status {
+            cpu_time_ms,
+            etw_process_active,
+            etw_file_active,
+            etw_network_active,
+            ..
+        } => {
             assert!(
                 cpu_time_ms.is_some(),
                 "Core must always be able to read its own CPU time"
             );
+            (etw_process_active, etw_file_active, etw_network_active)
         }
         other => panic!("expected Status, got {other:?}"),
-    }
+    };
 
     let events_resp = roundtrip(
         &name,
@@ -369,14 +376,42 @@ fn etw_traces_unavailable_without_elevation_are_reported_not_a_crash() {
             workspace: None,
         }),
     );
+    // Self-consistency against this same instance's own reported state
+    // (see the comment above `match resp.body` for why a hardcoded
+    // "unelevated" expectation isn't portable here): whichever outcome
+    // Status just reported, Core must have logged the matching real
+    // diagnostic event for it — active traces log "*_started_tracing",
+    // inactive ones log "*_unavailable" (server.rs), never silence.
+    let expect = |active: bool, started: &str, unavailable: &str| {
+        if active {
+            started.to_string()
+        } else {
+            unavailable.to_string()
+        }
+    };
+    let want_process = expect(
+        etw_process_active,
+        "etw.process_started_tracing",
+        "etw.process_unavailable",
+    );
+    let want_file = expect(
+        etw_file_active,
+        "etw.file_started_tracing",
+        "etw.file_unavailable",
+    );
+    let want_net = expect(
+        etw_network_active,
+        "etw.net_started_tracing",
+        "etw.net_unavailable",
+    );
     match events_resp.body {
         ResponseBody::Events { events, .. } => {
-            assert!(events.iter().any(|e| e.operation == "etw.process_unavailable"), "an unelevated Core must record why the process trace didn't start, not stay silent");
-            assert!(
-                events.iter().any(|e| e.operation == "etw.file_unavailable"),
-                "an unelevated Core must record why the file trace didn't start, not stay silent"
-            );
-            assert!(events.iter().any(|e| e.operation == "etw.net_unavailable"), "an unelevated Core must record why the network trace didn't start, not stay silent");
+            for want in [&want_process, &want_file, &want_net] {
+                assert!(
+                    events.iter().any(|e| &e.operation == want),
+                    "Core must record '{want}' (matching its own reported Status), not stay silent"
+                );
+            }
         }
         other => panic!("expected Events, got {other:?}"),
     }
