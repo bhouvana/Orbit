@@ -79,6 +79,12 @@ pub enum RequestBody {
     SnapshotShow { path: String, id: String },
     /// Compare two previously saved snapshots of the same workspace.
     SnapshotDiff { path: String, id_a: String, id_b: String },
+    /// Compare a saved snapshot against `path`'s *current* live
+    /// environment and report the gap (GEN 11) — read-only, computes a
+    /// plan as data, executes nothing. Safe to run through Core regardless
+    /// of Core's own privilege; see `orbit-snapshot`'s module doc for why
+    /// that split matters.
+    SnapshotReproducePlan { path: String, id: String },
 }
 
 /// Wire form of `orbit_workspace::Component`. `orbit-ipc` intentionally does
@@ -200,6 +206,19 @@ pub struct ServiceSnapshotInfo {
     pub local_port: u16,
 }
 
+/// Wire form of `orbit_snapshot::ReproductionStep` (GEN 11). `command` is
+/// flattened from `(program, args)` into one `Vec<String>` (`args[0]` is
+/// the program) — the CLI passes it straight to
+/// `std::process::Command::new(&command[0]).args(&command[1..])`, never a
+/// shell, so a version string in there is never a shell-injection surface.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ReproductionStepInfo {
+    pub kind: String,
+    pub snapshot_version: Option<String>,
+    pub current_version: Option<String>,
+    pub command: Option<Vec<String>>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SnapshotDiffInfo {
     pub git_branch: Option<(Option<String>, Option<String>)>,
@@ -280,6 +299,7 @@ pub enum ResponseBody {
     SnapshotList { ids: Vec<String> },
     SnapshotShown { snapshot: SnapshotInfo },
     SnapshotDiffed { diff: SnapshotDiffInfo },
+    SnapshotReproducePlan { steps: Vec<ReproductionStepInfo> },
     /// The request was well-formed but couldn't be satisfied, or was
     /// malformed/unsupported-version. Never a crash, always this instead.
     Error { message: String },
