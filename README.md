@@ -6,7 +6,7 @@ Orbit's thesis: a developer workspace — source, toolchain, processes, services
 
 ## Status: GEN 0–20 complete (roadmap), + post-roadmap `orbit doctor`
 
-GEN 0 through GEN 20 are complete — the full planned generational arc; see [ADR-023](docs/adr/023-capstone.md) and [docs/research/gen20-capstone-walkthrough.md](docs/research/gen20-capstone-walkthrough.md) for the capstone's real, captured evidence and honest scope (not a claim the product is finished). Since then: `orbit doctor` — a real health-check report composed from existing capability, picked as the first concrete piece of a broader post-roadmap vision after two real tensions (a kernel driver re-opening, an unbuilt event-correlation model for `trace`/`replay`) were flagged rather than built on enthusiasm. See [ADR-024](docs/adr/024-doctor.md).
+GEN 0 through GEN 20 are complete — the full planned generational arc; see [ADR-023](docs/adr/023-capstone.md) and [docs/research/gen20-capstone-walkthrough.md](docs/research/gen20-capstone-walkthrough.md) for the capstone's real, captured evidence and honest scope (not a claim the product is finished). Since then, continuing a broader post-roadmap "Orbit 2.0" pitch one real slice at a time (two real tensions — a kernel driver re-opening, an unbuilt event-correlation model for `trace`/`replay` — flagged rather than built on enthusiasm): `orbit doctor` ([ADR-024](docs/adr/024-doctor.md)), then `process tree`/`process inspect`/`memory`/`fs hotspots` ([ADR-025](docs/adr/025-process-memory-fs-visibility.md)) — all real composition over existing capability, no new Core-side surface. `process kill`/`services stop`/`restart` (mutating, safety-relevant) deliberately flagged and not built without separate confirmation.
 
 ```
 ./target/debug/orbit.exe --help                 # real usage text, exit 0
@@ -27,6 +27,10 @@ cargo test --workspace
 ./target/debug/orbit.exe init <path>      # discover + environment + services in one view
 ./target/debug/orbit.exe validate <path>  # pass/fail on declared vs. actual toolchain versions (real exit code)
 ./target/debug/orbit.exe doctor [path]    # health-check report: Core reachability, telemetry, environment, toolchain presence, services
+./target/debug/orbit.exe process tree [path]      # parent/child process tree
+./target/debug/orbit.exe process inspect <pid>    # full detail for one process
+./target/debug/orbit.exe memory [limit] [path]    # processes sorted by working set, largest first
+./target/debug/orbit.exe fs hotspots [path] [event-limit]  # recent file create/delete events aggregated by path (elevated only)
 ./target/debug/orbit.exe discover .  # git (branch), rust, node, ... — whatever this dir contains
 ./target/debug/orbit.exe ps          # every process visible to this session
 ./target/debug/orbit.exe ps <path>   # processes whose executable lives under <path>
@@ -50,7 +54,7 @@ cargo test --workspace
 ./target/debug/orbit.exe services launch <cwd> -- <command> [args...]  # same mechanism, for a service instead of a build
 ```
 
-Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare/history, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection), `crates/orbit-tray` (system tray status icon), `bench/orbit-bench` (real repeated-trial benchmark harness). `ide/vscode-orbit/` (separate TypeScript subproject, VS Code extension). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-024](docs/adr/024-doctor.md) for what was actually built and why.
+Crates: `crates/orbit-ipc` (wire protocol), `crates/orbit-core` (server + workspace/config), `crates/orbit-cli` (`orbit` binary), `crates/orbit-workspace` (ecosystem detection + Workspace Graph + environment engine), `crates/orbit-process` (process discovery + graph + connection snapshot), `crates/orbit-events` (event bus, workspace-correlatable via `pid`), `crates/orbit-etw` (kernel ETW process + filesystem + network telemetry), `crates/orbit-snapshot` (create/inspect/compare/history, on-disk persistence, environment reproduction), `crates/orbit-diagnostics` (resource attribution, timeline, anomaly detection), `crates/orbit-tray` (system tray status icon), `bench/orbit-bench` (real repeated-trial benchmark harness). `ide/vscode-orbit/` (separate TypeScript subproject, VS Code extension). See [ADR-001](docs/adr/001-orbit-core-architecture.md) through [ADR-025](docs/adr/025-process-memory-fs-visibility.md) for what was actually built and why.
 
 ### GEN 0 — Research and Windows Lab
 
