@@ -10,7 +10,7 @@ generation as a hypothesis to verify against a real machine, not a feature to sh
 ![Rust](https://img.shields.io/badge/Rust-2021%20edition-dea584?style=flat-square)
 ![Build](https://img.shields.io/badge/cargo%20build-clean-1f8f6e?style=flat-square)
 ![Tests](https://img.shields.io/badge/tests-136%20passing-1f8f6e?style=flat-square)
-![ADRs](https://img.shields.io/badge/design%20decisions-31%20ADRs-b5790c?style=flat-square)
+![ADRs](https://img.shields.io/badge/design%20decisions-32%20ADRs-b5790c?style=flat-square)
 ![Version](https://img.shields.io/badge/version-0.1.0-b5790c?style=flat-square)
 
 </div>
@@ -104,7 +104,9 @@ data as a raw chronological timeline instead of an aggregate
 `orbit net bandwidth` aggregate live ETW file-create/delete and TCP send/receive events
 — the network byte-count parsing was a real find: the field was already arriving
 through the existing trace and being silently discarded
-([ADR-028](docs/adr/028-network-bandwidth.md)).
+([ADR-028](docs/adr/028-network-bandwidth.md)). Both real, elevated end-to-end: a real
+Administrator session on this dev machine confirmed live file creates/deletes and a
+real HTTPS request both showing up correctly attributed and byte-counted.
 
 **Get a real health check.** `orbit doctor [path]` — Core reachability, telemetry
 status, environment validation, toolchain presence (git/docker/wsl), workspace
@@ -248,7 +250,7 @@ CLAUDE.md              The full project constitution: vision, architecture, road
                         engineering standards, the generational Definition of Done.
 docs/workflow.md        The step-by-step process every generation actually follows.
 docs/threat-model.md    STRIDE-lite threat model, updated with real findings (GEN 17).
-docs/adr/                31 architecture decision records, one per real decision —
+docs/adr/                32 architecture decision records, one per real decision —
                         Problem, Context, Decision, Verification, Security
                         implications, Limitations, every time.
 docs/research/           Real repeated-trial benchmark results and their interpretation.
@@ -368,9 +370,14 @@ Per `CLAUDE.md` §41's Honesty Rule, restated directly rather than left implicit
   connection blocking everyone; ADR-030 added a real 64-connection cap with a
   bounded rejection past it — 64 is a chosen constant, not derived from a formal
   capacity model, and this is local IPC, not network-facing.
-- **Not re-benchmarked elevated.** GEN 14's real repeated-trial numbers are all
-  unelevated; the "full telemetry" cost is still whatever single-trial numbers earlier
-  ADRs produced.
+- **ETW mechanisms are now proven live and elevated end-to-end** (real file
+  create/delete and real network byte counts, [ADR-028](docs/adr/028-network-bandwidth.md)),
+  **but GEN 14's repeated-trial CPU/latency numbers are still not cleanly
+  re-benchmarked elevated.** The one full `orbit-bench.exe` run captured under
+  Administrator predates [ADR-032](docs/adr/032-stale-etw-session-recovery.md)'s
+  stale-session fix, so its Cores almost certainly had file/net traces failing
+  throughout — presenting those numbers as "full telemetry overhead" would be
+  confounded and dishonest, so they aren't used that way here.
 - **Workspace Graph is now real but partial, not the full vision.** `orbit graph`
   ([ADR-031](docs/adr/031-workspace-graph-typed-structure.md)) returns an actual typed
   `nodes: Vec<GraphNode>` / `edges: Vec<GraphEdge>` structure (workspace → components,
@@ -409,7 +416,7 @@ per-subsystem decisions; as of this writing, zero kernel components are justifie
 
 - **[CLAUDE.md](CLAUDE.md)** — the full project constitution: vision, architecture,
   generational roadmap, and every engineering standard this repo is held to.
-- **[docs/adr/](docs/adr/)** — 31 architecture decision records, index at
+- **[docs/adr/](docs/adr/)** — 32 architecture decision records, index at
   [docs/adr/README.md](docs/adr/README.md).
 - **[docs/research/](docs/research/)** — real repeated-trial benchmark results.
 - **[docs/threat-model.md](docs/threat-model.md)** — the real, evolving threat model.
