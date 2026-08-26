@@ -66,6 +66,10 @@ pub fn category_of(operation: &str) -> &'static str {
         "workspace"
     } else if operation.starts_with("snapshot.") {
         "snapshot"
+    } else if operation.starts_with("build.") {
+        "build"
+    } else if operation.starts_with("diagnostics.") {
+        "diagnostics"
     } else if operation.starts_with("process.") || operation.starts_with("net.") {
         "query"
     } else {
@@ -180,6 +184,8 @@ mod tests {
         assert_eq!(category_of("ipc.ping"), "ipc");
         assert_eq!(category_of("workspace.discover"), "workspace");
         assert_eq!(category_of("snapshot.create"), "snapshot");
+        assert_eq!(category_of("build.start"), "build");
+        assert_eq!(category_of("diagnostics.explain"), "diagnostics");
         assert_eq!(category_of("process.snapshot"), "query");
         assert_eq!(category_of("net.connections"), "query");
         assert_eq!(category_of("something.unrecognized"), "other");
