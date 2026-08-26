@@ -62,6 +62,62 @@ impl PidHistory {
     }
 }
 
+/// Bounded map of build-root pid → the set of pids observed as that
+/// root's live descendants so far (GEN 13, ADR-016). Grown in real time by
+/// the process-trace callback: a `Started` event whose `ppid` is already
+/// tracked under some root joins that root's own set — a transitive
+/// closure built incrementally as children actually start, not computed
+/// after the fact (by the time a build finishes, its short-lived child
+/// processes are usually already gone, the same "a live snapshot can't
+/// find an exited process" problem `PidHistory` above exists to solve,
+/// solved here for a whole subtree instead of one pid). FIFO-evicted at a
+/// modest cap — a crashed CLI that never sends `BuildReport` leaks one
+/// entry until evicted, the same class of "no graceful shutdown" gap
+/// ADR-001 already documents elsewhere, not new to this generation.
+struct BuildTracker {
+    capacity: usize,
+    order: VecDeque<u32>,
+    roots: HashMap<u32, std::collections::HashSet<u32>>,
+}
+
+impl BuildTracker {
+    fn new(capacity: usize) -> Self {
+        BuildTracker { capacity, order: VecDeque::new(), roots: HashMap::new() }
+    }
+
+    fn start(&mut self, root_pid: u32) {
+        if !self.roots.contains_key(&root_pid) {
+            self.order.push_back(root_pid);
+            while self.order.len() > self.capacity {
+                if let Some(evicted) = self.order.pop_front() {
+                    self.roots.remove(&evicted);
+                }
+            }
+        }
+        self.roots.insert(root_pid, std::collections::HashSet::from([root_pid]));
+    }
+
+    /// Called from the process-trace callback for every real `Started`
+    /// event — `O(active roots)`, not `O(all processes ever)`, since only
+    /// currently-tracked roots are checked.
+    fn observe_start(&mut self, pid: u32, ppid: u32) {
+        for tracked in self.roots.values_mut() {
+            if tracked.contains(&ppid) {
+                tracked.insert(pid);
+            }
+        }
+    }
+
+    fn snapshot(&self, root_pid: u32) -> std::collections::HashSet<u32> {
+        self.roots.get(&root_pid).cloned().unwrap_or_default()
+    }
+
+    fn stop(&mut self, root_pid: u32) {
+        self.roots.remove(&root_pid);
+        self.order.retain(|p| *p != root_pid);
+    }
+}
+
 /// Everything a connection handler needs that isn't per-request. Introduced
 /// GEN 6 when a second `etw_*_active` flag made passing loose parameters
 /// through `handle_connection`/`handle_request` unwieldy — a small `&`-passed
@@ -75,6 +131,7 @@ struct ServerState {
     started: Instant,
     bus: Arc<EventBus>,
     pid_history: Arc<Mutex<PidHistory>>,
+    build_tracker: Arc<Mutex<BuildTracker>>,
     etw_process_active: bool,
     etw_file_active: bool,
     etw_network_active: bool,
@@ -127,6 +184,11 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
     // usage shows the event bus's own capacity needs to grow (ADR-007/008
     // already flagged that as unresolved) and this should scale with it.
     let pid_history = Arc::new(Mutex::new(PidHistory::new(512)));
+    // ponytail: fixed capacity, not Config-tunable — a developer runs a
+    // handful of concurrent `orbit build` invocations at most, not
+    // hundreds. Revisit together with the other fixed caps here if real
+    // usage ever needs more.
+    let build_tracker = Arc::new(Mutex::new(BuildTracker::new(64)));
 
     // GEN 5/6: best-effort live process/file traces. A non-elevated Core
     // (the common case — see docs/threat-model.md) can't start these; that
@@ -137,6 +199,7 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
     // independent `KernelTrace` sessions, so one can fail without the other.
     let process_bus = Arc::clone(&bus);
     let process_pid_history = Arc::clone(&pid_history);
+    let process_build_tracker = Arc::clone(&build_tracker);
     let (_process_trace, etw_process_active) = match orbit_etw::run_process_trace(move |ev| {
         let operation = match ev.kind {
             orbit_etw::ProcessEventKind::Started => "etw.process_started",
@@ -144,6 +207,14 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
             orbit_etw::ProcessEventKind::AlreadyRunning => "etw.process_seen",
         };
         process_bus.emit(operation, Some(ev.pid), None, Some(format!("pid={} ppid={} {}", ev.pid, ev.ppid, ev.image_file_name.as_deref().unwrap_or("?"))));
+
+        // GEN 13 (ADR-016): grow any tracked build's live descendant set
+        // the instant a real child actually starts — the only way to
+        // catch a short-lived build child, which is usually gone by the
+        // time anyone could look for it after the fact.
+        if matches!(ev.kind, orbit_etw::ProcessEventKind::Started) {
+            process_build_tracker.lock().unwrap().observe_start(ev.pid, ev.ppid);
+        }
 
         // GEN 8 (ADR-013): the event above only ever carries a bare
         // filename (`ev.image_file_name`), never a path — nothing to check
@@ -234,7 +305,7 @@ pub fn run(pipe_name: &str, config: &Config) -> std::io::Result<()> {
         }
     };
 
-    let state = ServerState { pid: std::process::id(), started: Instant::now(), bus, pid_history, etw_process_active, etw_file_active, etw_network_active };
+    let state = ServerState { pid: std::process::id(), started: Instant::now(), bus, pid_history, build_tracker, etw_process_active, etw_file_active, etw_network_active };
 
     for conn in listener.incoming() {
         // A single bad connection attempt (e.g. the peer vanished mid-accept)
@@ -536,14 +607,31 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
         RequestBody::Diagnose { workspace, limit } => {
             let events = filtered_events(state, limit, &workspace);
             let explanation = orbit_diagnostics::explain(&events, workspace.clone());
-            // Best-effort process-name labeling, cosmetic not load-bearing
-            // (same "None for an exited pid" contract as everywhere else
-            // that resolves a pid to a name) — one extra Toolhelp
-            // snapshot, same mechanism `Services` already uses.
-            let names: std::collections::HashMap<u32, String> =
-                orbit_process::snapshot().map(|g| g.processes.into_iter().map(|p| (p.pid, p.name)).collect()).unwrap_or_default();
+            let names = live_process_names();
             bus.emit("diagnostics.explain", None, workspace.clone(), Some(format!("{} events, {} anomalies", explanation.total_events, explanation.anomalies.len())));
             Response::new(ResponseBody::Diagnosis { explanation: to_explanation_info(explanation, &names) })
+        }
+        RequestBody::BuildStart { root_pid } => {
+            state.build_tracker.lock().unwrap().start(root_pid);
+            bus.emit("build.start", Some(root_pid), None, None);
+            // Honest up front: unelevated, the process trace never fires,
+            // so the tracked set can never grow past the root pid itself —
+            // told to the caller now rather than only discovered from a
+            // suspiciously small report later.
+            Response::new(ResponseBody::BuildStarted { tracking: state.etw_process_active })
+        }
+        RequestBody::BuildReport { root_pid } => {
+            let tracked = state.build_tracker.lock().unwrap().snapshot(root_pid);
+            state.build_tracker.lock().unwrap().stop(root_pid);
+            // A very large limit, not "all" (the bus has no such API) —
+            // cheap or not, a build's own events are almost certainly
+            // still in the buffer, `recent` already bounds by the bus's
+            // own capacity regardless of what's asked for.
+            let events: Vec<orbit_events::Event> = bus.recent(1_000_000).into_iter().filter(|e| e.pid.is_some_and(|pid| tracked.contains(&pid))).collect();
+            let explanation = orbit_diagnostics::explain(&events, None);
+            let names = live_process_names();
+            bus.emit("build.report", Some(root_pid), None, Some(format!("tracked={} events={}", tracked.len(), explanation.total_events)));
+            Response::new(ResponseBody::BuildReported { explanation: to_explanation_info(explanation, &names), tracked_pid_count: tracked.len(), elevated: state.etw_process_active })
         }
     }
 }
@@ -560,6 +648,14 @@ fn to_event_info(e: orbit_events::Event, matched_workspace: Option<&str>) -> orb
     let timestamp_ms = to_millis(e.timestamp);
     let workspace = e.workspace.or_else(|| matched_workspace.map(str::to_string));
     orbit_ipc::EventInfo { id: e.id, timestamp_ms, operation: e.operation, pid: e.pid, workspace, detail: e.detail }
+}
+
+/// Best-effort pid -> name from a live process snapshot, cosmetic not
+/// load-bearing (same "`None` for a pid that's since exited" contract as
+/// every other pid-to-name lookup in this codebase) — one Toolhelp
+/// snapshot, shared by `Diagnose` and `BuildReport` instead of two copies.
+fn live_process_names() -> std::collections::HashMap<u32, String> {
+    orbit_process::snapshot().map(|g| g.processes.into_iter().map(|p| (p.pid, p.name)).collect()).unwrap_or_default()
 }
 
 fn to_millis(t: std::time::SystemTime) -> u64 {
@@ -649,6 +745,56 @@ mod tests {
         assert!(history.image_path(1).is_none());
         assert!(history.image_path(2).is_some());
         assert!(history.image_path(3).is_some());
+    }
+
+    #[test]
+    fn build_tracker_grows_the_transitive_closure_as_children_start() {
+        let mut tracker = BuildTracker::new(10);
+        tracker.start(100); // root
+
+        tracker.observe_start(200, 100); // child of root
+        tracker.observe_start(300, 200); // grandchild, via the child
+        tracker.observe_start(999, 12345); // unrelated process, must not join
+
+        let tracked = tracker.snapshot(100);
+
+        assert_eq!(tracked, std::collections::HashSet::from([100, 200, 300]));
+    }
+
+    #[test]
+    fn build_tracker_keeps_separate_roots_independent() {
+        let mut tracker = BuildTracker::new(10);
+        tracker.start(1);
+        tracker.start(2);
+
+        tracker.observe_start(11, 1);
+        tracker.observe_start(22, 2);
+
+        assert_eq!(tracker.snapshot(1), std::collections::HashSet::from([1, 11]));
+        assert_eq!(tracker.snapshot(2), std::collections::HashSet::from([2, 22]));
+    }
+
+    #[test]
+    fn build_tracker_stop_removes_the_root_and_its_set() {
+        let mut tracker = BuildTracker::new(10);
+        tracker.start(1);
+        tracker.observe_start(11, 1);
+
+        tracker.stop(1);
+
+        assert!(tracker.snapshot(1).is_empty());
+    }
+
+    #[test]
+    fn build_tracker_evicts_oldest_root_past_capacity() {
+        let mut tracker = BuildTracker::new(2);
+        tracker.start(1);
+        tracker.start(2);
+        tracker.start(3); // evicts root 1
+
+        assert!(tracker.snapshot(1).is_empty());
+        assert!(!tracker.snapshot(2).is_empty());
+        assert!(!tracker.snapshot(3).is_empty());
     }
 
     fn raw_event(pid: Option<u32>, workspace: Option<&str>) -> orbit_events::Event {
