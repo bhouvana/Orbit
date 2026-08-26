@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 780" font-family="Cascadia Code, Consolas, 'Courier New', monospace">
+  <title>Real orbit doctor / orbit init / orbit graph output, captured against this exact repository</title>
+  <rect width="900" height="780" rx="10" fill="#0d1117"/>
+  <rect width="900" height="36" rx="10" fill="#161b22"/>
+  <rect y="26" width="900" height="10" fill="#161b22"/>
+  <circle cx="20" cy="18" r="6" fill="#ff5f56"/>
+  <circle cx="40" cy="18" r="6" fill="#ffbd2e"/>
+  <circle cx="60" cy="18" r="6" fill="#27c93f"/>
+  <text x="450" y="23" fill="#8b949e" font-size="13" text-anchor="middle">PS C:\Python\Orbit</text>
+
+  <g font-size="13" fill="#c9d1d9">
+    <text x="20" y="60"  fill="#7ee787">PS C:\Python\Orbit&gt; <tspan fill="#e6edf3">orbit doctor</tspan></text>
+    <text x="20" y="80">=== Orbit Doctor ===</text>
+    <text x="20" y="116" fill="#58a6ff">-- core --</text>
+    <text x="20" y="136"><tspan fill="#3fb950">  OK</tspan>   orbit-core reachable (pid=25672 v0.1.0)</text>
+    <text x="20" y="156"><tspan fill="#d29922">  INFO</tspan> telemetry inactive (usually not running elevated; see 'orbit events' for the real</text>
+    <text x="20" y="174">       reported cause) -- process/file/network events unavailable</text>
+    <text x="20" y="210" fill="#58a6ff">-- toolchain presence --</text>
+    <text x="20" y="230"><tspan fill="#3fb950">  OK</tspan>   git</text>
+    <text x="20" y="248"><tspan fill="#3fb950">  OK</tspan>   docker</text>
+    <text x="20" y="266"><tspan fill="#3fb950">  OK</tspan>   wsl</text>
+    <text x="20" y="302">no issues found</text>
+
+    <text x="20" y="338" fill="#7ee787">PS C:\Python\Orbit&gt; <tspan fill="#e6edf3">orbit init .</tspan></text>
+    <text x="20" y="358">=== . ===</text>
+    <text x="20" y="394" fill="#58a6ff">-- workspace --</text>
+    <text x="20" y="414">workspace root: .</text>
+    <text x="20" y="432">  git      .git (master)</text>
+    <text x="20" y="450">  rust     Cargo.toml</text>
+    <text x="20" y="486" fill="#58a6ff">-- environment --</text>
+    <text x="20" y="506">environment for: .</text>
+    <text x="20" y="524">  rust     declared=-            actual=rustc 1.96.0 (ac68faa20 2026-05-25)      unknown</text>
+    <text x="20" y="560" fill="#58a6ff">-- services --</text>
+    <text x="20" y="580" fill="#8b949e">PID      PROCESS                  PROTO LISTENING ON</text>
+    <text x="20" y="616">next: 'orbit validate .' to check the environment, 'orbit snapshot create .' to capture this</text>
+    <text x="20" y="634">state.</text>
+
+    <text x="20" y="670" fill="#7ee787">PS C:\Python\Orbit&gt; <tspan fill="#e6edf3">orbit graph .</tspan></text>
+    <text x="20" y="690">workspace root: .</text>
+    <text x="20" y="708">  <tspan fill="#d2a8ff">[has_component]</tspan> git (.git, master)</text>
+    <text x="20" y="726">  <tspan fill="#d2a8ff">[has_component]</tspan> rust (Cargo.toml)</text>
+    <text x="20" y="744">  <tspan fill="#d2a8ff">[has_process]</tspan> process orbit-core.exe (pid 25672)</text>
+    <text x="20" y="762">  <tspan fill="#d2a8ff">[has_process]</tspan> process orbit.exe (pid 17240)</text>
+  </g>
+</svg>

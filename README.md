@@ -55,6 +55,10 @@ APIs already answer the question (see
 Orbit is **not** another IDE, terminal, package manager, Docker GUI, task manager, or
 dashboard. It integrates with all of these; it doesn't reduce itself to any one of them.
 
+<p align="center"><img src="docs/demo-session.svg" alt="orbit doctor / orbit init / orbit graph run against this exact repository" width="820"></p>
+
+<p align="center"><sub>Real output, not a mockup — captured verbatim from <code>orbit doctor</code>, <code>orbit init .</code>, and <code>orbit graph .</code> run against this exact checkout.</sub></p>
+
 ## What you can actually do with it
 
 **Understand a workspace in one view.** `orbit init <path>` composes ecosystem
