@@ -461,6 +461,7 @@ fn handle_request(body: RequestBody, state: &ServerState) -> Response {
                             image_path: p.image_path.as_ref().map(|path| path.display().to_string()),
                             working_set_bytes: p.working_set_bytes,
                             thread_count: p.thread_count,
+                            cpu_time_ms: p.cpu_time_ms,
                         })
                         .collect(),
                 })

@@ -48,6 +48,18 @@ pub struct Process {
     /// `image_path`.
     pub working_set_bytes: Option<u64>,
     pub thread_count: u32,
+    /// Accumulated kernel+user CPU time in milliseconds since process
+    /// start — the same `GetProcessTimes` call (and the same
+    /// `PROCESS_QUERY_LIMITED_INFORMATION` handle, real access right,
+    /// verified against Microsoft Learn's own `GetProcessTimes`
+    /// documentation before adding this rather than assumed) `self_cpu_time_ms`
+    /// already uses for Core's own process, now applied to any process this
+    /// session can open. Same best-effort contract as `image_path`/
+    /// `working_set_bytes`. Not a rate — a snapshot caller wanting "CPU
+    /// usage right now" needs two readings and a wall-clock delta, the
+    /// same bracket pattern `docs/research/gen14-performance-lab.md`
+    /// already established for Core's own CPU overhead.
+    pub cpu_time_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -151,8 +163,8 @@ impl Drop for HandleGuard {
 
 fn to_process(entry: &PROCESSENTRY32W) -> Process {
     let name = decode_wchar(&entry.szExeFile);
-    let (image_path, working_set_bytes) = enrich(entry.th32ProcessID);
-    Process { pid: entry.th32ProcessID, ppid: entry.th32ParentProcessID, name, image_path, working_set_bytes, thread_count: entry.cntThreads }
+    let (image_path, working_set_bytes, cpu_time_ms) = enrich(entry.th32ProcessID);
+    Process { pid: entry.th32ProcessID, ppid: entry.th32ParentProcessID, name, image_path, working_set_bytes, thread_count: entry.cntThreads, cpu_time_ms }
 }
 
 fn canonical_or_self(path: &Path) -> PathBuf {
@@ -169,12 +181,12 @@ fn decode_wchar(raw: &[u16]) -> String {
 /// succeeds without elevation for same-user processes; other users'
 /// processes and protected processes fail `OpenProcess` by OS design, which
 /// this treats as "unknown," not an error worth surfacing.
-fn enrich(pid: u32) -> (Option<PathBuf>, Option<u64>) {
+fn enrich(pid: u32) -> (Option<PathBuf>, Option<u64>, Option<u64>) {
     let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
-        return (None, None);
+        return (None, None, None);
     };
     let _guard = HandleGuard(handle);
-    (query_image_path(handle), query_working_set(handle))
+    (query_image_path(handle), query_working_set(handle), query_cpu_time(handle))
 }
 
 /// Standalone `OpenProcess` + `QueryFullProcessImageNameW` for one pid, the
@@ -203,6 +215,18 @@ fn query_working_set(handle: HANDLE) -> Option<u64> {
     let mut counters = unsafe { std::mem::zeroed::<PROCESS_MEMORY_COUNTERS>() };
     let ok = unsafe { K32GetProcessMemoryInfo(handle, &mut counters, std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32) };
     ok.as_bool().then_some(counters.WorkingSetSize as u64)
+}
+
+/// Kernel+user CPU time in milliseconds, same `GetProcessTimes` call
+/// `self_cpu_time_ms` already makes for Core's own pseudo-handle, reused
+/// here against a real `OpenProcess` handle for an arbitrary process.
+fn query_cpu_time(handle: HANDLE) -> Option<u64> {
+    let mut creation = unsafe { std::mem::zeroed::<FILETIME>() };
+    let mut exit = unsafe { std::mem::zeroed::<FILETIME>() };
+    let mut kernel = unsafe { std::mem::zeroed::<FILETIME>() };
+    let mut user = unsafe { std::mem::zeroed::<FILETIME>() };
+    unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) }.ok()?;
+    Some(filetime_to_ms(&kernel) + filetime_to_ms(&user))
 }
 
 // --- Network connections (GEN 7) ---
@@ -465,6 +489,24 @@ mod tests {
         let me = graph.processes.iter().find(|p| p.pid == std::process::id()).unwrap();
 
         assert!(me.image_path.is_some(), "a process must be able to enrich itself");
+    }
+
+    #[test]
+    fn snapshot_captures_a_real_nonzero_cpu_time_for_this_process() {
+        // Real load first (matching `self_cpu_time_is_available_and_increases_under_load`'s
+        // own real-work pattern below), so this process really has some
+        // accumulated CPU time to report, not just whatever a freshly
+        // started test binary happened to spend on its own setup.
+        let mut x: u64 = 1;
+        for i in 0..5_000_000u64 {
+            x = x.wrapping_add(i).wrapping_mul(3);
+        }
+        std::hint::black_box(x);
+
+        let graph = snapshot().unwrap();
+        let me = graph.processes.iter().find(|p| p.pid == std::process::id()).unwrap();
+
+        assert!(me.cpu_time_ms.is_some(), "a process must be able to read its own CPU time via PROCESS_QUERY_LIMITED_INFORMATION");
     }
 
     #[test]

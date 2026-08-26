@@ -138,6 +138,13 @@ pub struct ProcessInfo {
     pub image_path: Option<String>,
     pub working_set_bytes: Option<u64>,
     pub thread_count: u32,
+    /// Accumulated kernel+user CPU time in milliseconds, GEN 3 extended
+    /// post-roadmap (ADR-025's continuation). `#[serde(default)]` so an
+    /// older client parsing a newer server's response — or a newer client
+    /// parsing an older one — still succeeds, same pattern `EventInfo::pid`
+    /// already established.
+    #[serde(default)]
+    pub cpu_time_ms: Option<u64>,
 }
 
 /// Wire form of `orbit_events::Event`. Timestamp is milliseconds since the
