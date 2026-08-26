@@ -641,6 +641,48 @@ fn diagnose_filtered_by_a_bogus_workspace_path_is_an_empty_explanation_not_an_er
 }
 
 #[test]
+fn build_start_then_report_round_trips_over_real_ipc() {
+    let name = unique_pipe_name("build");
+    start_server(name.clone());
+    // This test's own pid is a real, already-running process — a
+    // legitimate root to track even though nothing spawned it via
+    // BuildStart itself; the mechanism doesn't care who started the
+    // process, only that its pid is real.
+    let root_pid = std::process::id();
+
+    let start_resp = roundtrip(&name, Request::new(RequestBody::BuildStart { root_pid }));
+    match start_resp.body {
+        ResponseBody::BuildStarted { tracking } => {
+            // Real, observed value for this unelevated test run, same
+            // discipline as the ETW-unavailable test above — not a
+            // hoped-for one.
+            assert!(!tracking, "tracking should be false without elevation");
+        }
+        other => panic!("expected BuildStarted, got {other:?}"),
+    }
+
+    let report_resp = roundtrip(&name, Request::new(RequestBody::BuildReport { root_pid }));
+    match report_resp.body {
+        ResponseBody::BuildReported { tracked_pid_count, elevated, .. } => {
+            assert!(!elevated);
+            // Unelevated: the tracked set never grows past the root
+            // itself, since the process trace (the only thing that grows
+            // it) never fires.
+            assert_eq!(tracked_pid_count, 1);
+        }
+        other => panic!("expected BuildReported, got {other:?}"),
+    }
+
+    // A second report for the same root, after stop() already ran, must
+    // not resurrect stale tracking — a fresh, empty result, not an error.
+    let second_report = roundtrip(&name, Request::new(RequestBody::BuildReport { root_pid }));
+    match second_report.body {
+        ResponseBody::BuildReported { tracked_pid_count, .. } => assert_eq!(tracked_pid_count, 0),
+        other => panic!("expected BuildReported, got {other:?}"),
+    }
+}
+
+#[test]
 fn unsupported_protocol_version_gets_an_error_response() {
     let name = unique_pipe_name("badversion");
     start_server(name.clone());
