@@ -22,3 +22,9 @@ orbit-diagnostics = { path = "../orbit-diagnostics" }
 interprocess = "2"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+# GEN 16 finding, GEN 17 fix: to build a real, locked-down security
+# descriptor for the pipe (see server.rs), interprocess's own
+# `SecurityDescriptor::deserialize` needs a `widestring::U16CStr`. Same
+# version interprocess itself already pulls in transitively (Cargo.lock),
+# not a new dependency tree.
+widestring = "1"
