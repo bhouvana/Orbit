@@ -468,6 +468,56 @@ fn snapshot_diff_reports_a_real_component_change_between_two_saved_snapshots() {
 }
 
 #[test]
+fn snapshot_reproduce_plan_offers_a_real_rustup_command_over_ipc() {
+    let name = unique_pipe_name("snap-repro");
+    start_server(name.clone());
+    let dir = temp_snapshot_workspace("repro");
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+
+    let create_resp = roundtrip(&name, Request::new(RequestBody::SnapshotCreate { path: dir.display().to_string() }));
+    let id = match create_resp.body {
+        ResponseBody::SnapshotCreated { snapshot, .. } => snapshot.id,
+        other => panic!("expected SnapshotCreated, got {other:?}"),
+    };
+    // Force a real, verifiable gap: load the snapshot the IPC call just
+    // saved for real (orbit_snapshot is a real dependency of orbit-core),
+    // record a Rust version this machine does not actually have, and save
+    // it back, so the plan request below has something real to find.
+    let storage_dir = orbit_snapshot::default_storage_dir(&dir.canonicalize().unwrap());
+    let mut snapshot = orbit_snapshot::load(&storage_dir, &id).unwrap();
+    for c in &mut snapshot.components {
+        if c.kind == "rust" {
+            c.declared_version = None;
+            c.actual_version = Some("rustc 1.0.0 (definitely-not-installed)".to_string());
+        }
+    }
+    orbit_snapshot::save(&snapshot, &storage_dir).unwrap();
+
+    let resp = roundtrip(&name, Request::new(RequestBody::SnapshotReproducePlan { path: dir.display().to_string(), id: snapshot.id.clone() }));
+
+    match resp.body {
+        ResponseBody::SnapshotReproducePlan { steps } => {
+            let rust = steps.iter().find(|s| s.kind == "rust").expect("a real version mismatch must produce a step");
+            assert_eq!(rust.snapshot_version.as_deref(), Some("rustc 1.0.0 (definitely-not-installed)"));
+            let cmd = rust.command.as_ref().expect("rustup is really on this machine's PATH");
+            assert_eq!(cmd, &vec!["rustup".to_string(), "install".to_string(), "1.0.0".to_string()]);
+        }
+        other => panic!("expected SnapshotReproducePlan, got {other:?}"),
+    }
+}
+
+#[test]
+fn snapshot_reproduce_plan_for_an_unknown_id_is_an_error_response_not_a_crash() {
+    let name = unique_pipe_name("snap-repro-missing");
+    start_server(name.clone());
+    let dir = temp_snapshot_workspace("repro-missing");
+
+    let resp = roundtrip(&name, Request::new(RequestBody::SnapshotReproducePlan { path: dir.display().to_string(), id: "99999999999".to_string() }));
+
+    assert!(matches!(resp.body, ResponseBody::Error { .. }));
+}
+
+#[test]
 fn unsupported_protocol_version_gets_an_error_response() {
     let name = unique_pipe_name("badversion");
     start_server(name.clone());
